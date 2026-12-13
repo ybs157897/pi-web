@@ -86,6 +86,8 @@ export interface TrajectoryCall {
   modelId: string
   inputTokens: number
   outputTokens: number
+  cacheReadTokens?: number
+  costTotal?: number
   durationMs: number | null
   /** 调用开始的墙钟时间（epoch 毫秒）。 */
   timestamp: number | null
@@ -140,6 +142,8 @@ interface CallDraft {
   error: string | null
   inputTokens: number
   outputTokens: number
+  cacheReadTokens: number
+  costTotal: number
   /** 响应未到时为 `${task}:${request}`。 */
   pendingKey: string | null
 }
@@ -165,6 +169,8 @@ export function buildCallCards(lines: readonly TrajectoryLine[]): TrajectoryCall
         error: null,
         inputTokens: 0,
         outputTokens: 0,
+        cacheReadTokens: 0,
+        costTotal: 0,
         pendingKey: pairKey(line.task, line.request),
       })
       continue
@@ -190,6 +196,8 @@ export function buildCallCards(lines: readonly TrajectoryLine[]): TrajectoryCall
     modelId: draft.modelId,
     inputTokens: draft.inputTokens,
     outputTokens: draft.outputTokens,
+    ...(draft.cacheReadTokens > 0 ? { cacheReadTokens: draft.cacheReadTokens } : {}),
+    ...(draft.costTotal > 0 ? { costTotal: draft.costTotal } : {}),
     durationMs: draft.durationMs,
     timestamp: draft.timestamp,
     input: draft.input,
@@ -254,6 +262,9 @@ function applyResponse(draft: CallDraft, line: TrajectoryResponseLine): void {
   if (usage !== undefined) {
     if (typeof usage.input === 'number') draft.inputTokens = usage.input
     if (typeof usage.output === 'number') draft.outputTokens = usage.output
+    if (typeof usage.cacheRead === 'number') draft.cacheReadTokens = usage.cacheRead
+    const cost = asRecord(usage.cost)
+    if (cost !== undefined && typeof cost.total === 'number') draft.costTotal = cost.total
   }
   if (typeof message.errorMessage === 'string' && message.errorMessage !== '') draft.error = message.errorMessage
   if (typeof message.durationMs === 'number') draft.durationMs = message.durationMs
@@ -278,6 +289,8 @@ function responseDraft(line: TrajectoryResponseLine): CallDraft {
       : null,
     inputTokens: usageNumber(message, 'input'),
     outputTokens: usageNumber(message, 'output'),
+    cacheReadTokens: usageNumber(message, 'cacheRead'),
+    costTotal: usageCostTotal(message),
     pendingKey: null,
   }
 }
@@ -301,14 +314,23 @@ function sidecallDraft(line: TrajectorySidecallLine): CallDraft {
         : null,
     inputTokens: usageNumber(answer, 'input'),
     outputTokens: usageNumber(answer, 'output'),
+    cacheReadTokens: usageNumber(answer, 'cacheRead'),
+    costTotal: usageCostTotal(answer),
     pendingKey: null,
   }
 }
 
-/** 读助手消息 usage 中的 input/output 字段；缺失按 0 计。 */
-function usageNumber(message: Record<string, unknown> | undefined, field: 'input' | 'output'): number {
+/** 读助手消息 usage 中的数值字段；缺失按 0 计。 */
+function usageNumber(message: Record<string, unknown> | undefined, field: 'input' | 'output' | 'cacheRead'): number {
   const usage = message === undefined ? undefined : asRecord(message.usage)
   return usage !== undefined && typeof usage[field] === 'number' ? usage[field] as number : 0
+}
+
+/** 读助手消息 usage.cost.total；缺失按 0 计。 */
+function usageCostTotal(message: Record<string, unknown> | undefined): number {
+  const usage = message === undefined ? undefined : asRecord(message.usage)
+  const cost = usage === undefined ? undefined : asRecord(usage.cost)
+  return cost !== undefined && typeof cost.total === 'number' ? cost.total : 0
 }
 
 /* ------------------------------------------------------------------ */

@@ -5,14 +5,29 @@ import { userInfo } from 'node:os'
 import { z } from 'zod'
 import packageJson from '../../package.json' with { type: 'json' }
 import type { ConversationDetail, CreateConversationInput, ProviderInput, SubmitInput, UpdateConversationInput } from '../shared/types.ts'
-import { COLLAPSE_TIMINGS, CODEMODE_MODES, PERFORMANCE_USAGE_MODES, SHORTCUT_COMMANDS, TRANSCRIPT_VIEW_MODES } from '../shared/types.ts'
+import { COLLAPSE_TIMINGS, CODEMODE_MODES, PERFORMANCE_USAGE_MODES, SHORTCUT_COMMANDS, TOOL_LOADING_MODES, TRANSCRIPT_VIEW_MODES } from '../shared/types.ts'
 import type { Runtime } from './contracts.ts'
 import { isDefectNumber } from './automation/wetrack.ts'
 import { PLUGIN_UI_PAGE_CONTENT_TYPE } from './plugins/ui.ts'
 import { RuntimeError } from './runtime-errors.ts'
 import { hooksEntrySchema, hooksSaveSchema, hooksTrustSchema } from './runtime/hooks.ts'
 
-/** 应用版本号，/api/health 返回。 */
+/** SSE 长连接心跳间隔（毫秒），防止长推理/长编译静默期间代理或浏览器断连。 */
+const SSE_HEARTBEAT_MS = (() => {
+  const raw = process.env.PI_WEB_SSE_HEARTBEAT_MS
+  const parsed = raw === undefined ? 15_000 : Number(raw)
+  return Number.isSafeInteger(parsed) && parsed >= 1_000 ? parsed : 15_000
+})()
+const SSE_HEARTBEAT_BYTES = new TextEncoder().encode(': keepalive\n\n')
+
+/** 根据会话体量计算流式快照合并节流间隔：长会话降低高频全量序列化开销，终态立即刷新。 */
+function streamingThrottleMs(messageCount: number): number {
+  if (messageCount >= 150) return 400
+  if (messageCount >= 60) return 200
+  return 0
+}
+
+/** 构造应用版本号 */
 const packageVersion: string = packageJson.version
 
 /** JSON 请求体字节上限（16 MB）。 */
@@ -134,9 +149,11 @@ const settingsSchema = z.object({
   transcriptView: z.enum(TRANSCRIPT_VIEW_MODES).optional(), collapseTiming: z.enum(COLLAPSE_TIMINGS).optional(),
   performanceUsage: z.enum(PERFORMANCE_USAGE_MODES).optional(),
   codingViews: z.boolean().optional(), busySendMode: z.enum(['followUp', 'steer']).optional(), defaultModel: modelRef.nullable().optional(),
+  fastModel: modelRef.nullable().optional(),
   modelAllowlist: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
   defaultThinkingLevel: z.enum(thinkingLevels).optional(), defaultAccessMode: z.enum(accessModes).optional(),
   codemodeMode: z.enum(CODEMODE_MODES).optional(),
+  toolLoading: z.enum(TOOL_LOADING_MODES).optional(),
   memoryEnabled: z.boolean().optional(),
   chineseReasoning: z.boolean().optional(),
   showAnalysisConversations: z.boolean().optional(),
@@ -417,8 +434,20 @@ export function createApp(runtime: Runtime, options: { demo?: boolean; staticRoo
         wakeDemand?.()
       }
       const streamTask = (async (controller: ReadableStreamDefaultController<Uint8Array>, isCancelled: () => boolean): Promise<void> => {
+        let heartbeatTimer: ReturnType<typeof setInterval> | undefined
+        let throttleTimer: ReturnType<typeof setTimeout> | undefined
         try {
+          let lastPushAt = Date.now()
+          let lastMessageCount = initial.messages.length
+          let lastBusy = initial.conversation.busy
           if (!isCancelled() && !shutdown.signal.aborted) controller.enqueue(sseFrame(initial))
+          heartbeatTimer = setInterval(() => {
+            if (isCancelled() || shutdown.signal.aborted) return
+            if (controller.desiredSize !== null && controller.desiredSize <= 0) return
+            try { controller.enqueue(SSE_HEARTBEAT_BYTES) } catch { /* stream closed */ }
+          }, SSE_HEARTBEAT_MS)
+          heartbeatTimer.unref?.()
+
           while (!isCancelled() && !shutdown.signal.aborted) {
             if (dirty) {
               while (controller.desiredSize !== null && controller.desiredSize <= 0 && !isCancelled() && !shutdown.signal.aborted) {
@@ -432,8 +461,20 @@ export function createApp(runtime: Runtime, options: { demo?: boolean; staticRoo
                 wakeDemand = undefined
               }
               if (isCancelled() || shutdown.signal.aborted) break
+              const interval = lastBusy ? streamingThrottleMs(lastMessageCount) : 0
+              const waitMs = interval > 0 ? interval - (Date.now() - lastPushAt) : 0
+              if (waitMs > 0) {
+                await new Promise<void>(resolve => {
+                  throttleTimer = setTimeout(() => { throttleTimer = undefined; resolve() }, waitMs)
+                  throttleTimer.unref?.()
+                })
+                if (isCancelled() || shutdown.signal.aborted) break
+              }
               dirty = false
               const detail = await runtime.detail(id.data)
+              lastPushAt = Date.now()
+              lastMessageCount = detail.messages.length
+              lastBusy = detail.conversation.busy
               if (!isCancelled() && !shutdown.signal.aborted) controller.enqueue(sseFrame(detail))
               continue
             }
@@ -456,6 +497,8 @@ export function createApp(runtime: Runtime, options: { demo?: boolean; staticRoo
             }
           }
         } finally {
+          if (heartbeatTimer !== undefined) clearInterval(heartbeatTimer)
+          if (throttleTimer !== undefined) clearTimeout(throttleTimer)
           if (signalShutdown) shutdown.signal.removeEventListener('abort', signalShutdown)
           if (signalRequestAbort) c.req.raw.signal.removeEventListener('abort', signalRequestAbort)
           try {
@@ -598,6 +641,19 @@ export function createApp(runtime: Runtime, options: { demo?: boolean; staticRoo
     if (!id.success) return c.json({ error: 'Conversation id is invalid', code: 'invalid_id' }, 400)
     const text = await runtime.trajectory(id.data)
     return new Response(text, { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8' } })
+  })
+  app.get('/api/conversations/:id/scorecards', async c => {
+    const id = identifier.safeParse(c.req.param('id'))
+    if (!id.success) return c.json({ error: 'Conversation id is invalid', code: 'invalid_id' }, 400)
+    return c.json({ scorecards: await runtime.conversationScorecards(id.data) })
+  })
+  app.get('/api/telemetry/overview', async c => {
+    const rawLimit = c.req.query('limit')
+    const parsedLimit = rawLimit === undefined ? undefined : Number(rawLimit)
+    const limit = parsedLimit !== undefined && Number.isInteger(parsedLimit) && parsedLimit >= 1 && parsedLimit <= 50
+      ? parsedLimit
+      : undefined
+    return c.json(await runtime.telemetryOverview(limit))
   })
   app.delete('/api/conversations/:id/queue/:submissionId', async c => {
     const id = identifier.safeParse(c.req.param('id'))

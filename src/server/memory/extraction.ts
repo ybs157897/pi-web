@@ -724,6 +724,8 @@ export interface MemoryExtractionDeps {
   dataDir: string
   memoryEnabled: () => boolean
   defaultModel: () => ModelRef | undefined
+  /** 可选轻量辅助模型：配置时优先用于后台记忆提取，降低主模型消耗。 */
+  fastModel?: () => ModelRef | undefined
   accessMode: (conversationId: ConversationId) => Promise<AccessMode | undefined>
   thinkingLevels: (provider: string, modelId: string) => ThinkingLevel[] | undefined
   recordUsage: (conversationId: ConversationId, model: ModelRef, usage: Usage) => Promise<void>
@@ -785,7 +787,7 @@ export function createMemoryExtraction(deps: MemoryExtractionDeps): MemoryExtrac
     const [view, agent] = await Promise.all([conversation.context(CTX), conversation.agent(CTX)])
     const cwd = agent.cwd
     if (typeof cwd !== 'string' || cwd.trim() === '') return undefined
-    const route = agent.model ?? deps.defaultModel()
+    const route = deps.fastModel?.() ?? agent.model ?? deps.defaultModel()
     if (route === undefined) return undefined
     const model = deps.models().getModel(route.provider, route.modelId)
     if (model === undefined) return undefined

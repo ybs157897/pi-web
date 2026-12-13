@@ -29,32 +29,34 @@
 /* ZCode's collapsed shell: a 32px capsule that expands the full card when clicked. */
 .capsuleShell {
   position: absolute;
-  top: 16px;
-  right: 16px;
+  top: 8px;
+  right: 12px;
   z-index: 30;
   display: flex;
   min-width: 0;
-  max-width: calc(100% - 32px);
+  max-width: calc(100% - 24px);
   justify-content: flex-end;
+  pointer-events: none;
 }
 .capsule {
+  pointer-events: auto;
   display: inline-flex;
-  /* ZCode 的折叠胶囊是 w-max 跟内容、上限 min(20rem, 容器宽-2rem)（ConversationStatusPanel.tsx
-     的 max-w-[min(20rem,calc(100cqw-2rem))]）。容器减 32px 已由 .bar 兜底，这里补 20rem 绝对封顶。 */
-  max-width: min(20rem, 100%);
-  min-height: 32px;
+  /* ZCode 的折叠胶囊是 w-max 跟内容、上限 min(17rem, 容器宽-24px)，窄列打开侧栏时尽量少遮挡正文。 */
+  max-width: min(17rem, 100%);
+  min-height: 30px;
   align-items: center;
   gap: 6px;
-  padding: 0 12px;
+  padding: 0 11px;
   border: 0;
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
   border-radius: 999px;
-  background: var(--dsw-alias-bg-layer-1);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent);
+  backdrop-filter: blur(8px);
   box-shadow: var(--dsw-elevation-soft);
   color: var(--dsw-alias-label-primary);
   font: inherit;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: 13px;
+  line-height: 18px;
   text-align: left;
   cursor: pointer;
 }

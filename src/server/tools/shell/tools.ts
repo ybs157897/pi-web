@@ -28,7 +28,7 @@ const YIELD_RULE = `命令默认等待 ${String(YIELD_TIME_MS / 1_000)} 秒（\`
  */
 const bashTool = defineTool({
   ...baseBash,
-  description: `执行 bash 命令，返回 stdout/stderr。优先使用专用工具：内容检索用 grep，查找文件用 glob，已知路径读取用 read，定点编辑用 edit。不要用 \`grep -r\`、\`rg\`、\`find\` 或递归 \`ls\` 搜索整个工作区。每次调用都启动新的 shell；传入 \`workdir\`，不要用 \`cd\`。参数中先提供 \`description\`，再提供 \`command\`。删除或移动前，确认解析后的绝对目标路径符合预期；不要操作未经核实的计算路径，并保护路径变量，避免未设置的值扩大操作范围。${FOREGROUND_RULE} ${YIELD_RULE} 长输出仅保留末尾，完整输出保存到临时文件。继续前先检查退出码。`,
+  description: `执行 bash 命令，返回 stdout/stderr。优先使用专用工具：内容检索用 grep，查找文件用 glob，已知路径读取用 read，定点编辑用 edit。不要用 \`grep -r\`、\`rg\`、\`find\` 或递归 \`ls\` 搜索整个工作区。测试或检查命令优先运行定向目标以减少无关输出。每次调用都启动新的 shell；传入 \`workdir\`，不要用 \`cd\`。参数中先提供 \`description\`，再提供 \`command\`。删除或移动前，确认解析后的绝对目标路径符合预期；不要操作未经核实的计算路径，并保护路径变量，避免未设置的值扩大操作范围。${FOREGROUND_RULE} ${YIELD_RULE} 长输出仅保留末尾，完整输出保存到临时文件。继续前先检查退出码。`,
   parameters: Type.Object({
     command: Type.String({ description: '要执行的 Bash 命令。' }),
     description: Type.Optional(Type.String({ description: '用主动表达简洁说明命令的作用，约 5–10 个词。' })),

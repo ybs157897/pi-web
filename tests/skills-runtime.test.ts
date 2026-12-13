@@ -73,7 +73,8 @@ describe('Skills through the application runtime', () => {
     const conversation = await f.runtime.create({ title: 'Create a skill' })
     const detail = await run(f.runtime, conversation.conversation.id, '[skills-create]')
     const results = detail.messages.filter(message => message.role === 'tool')
-    expect(results.map(message => message.toolName)).toEqual(['skill_load', 'skill_save', 'skill_list', 'skill_validate', 'skill_load'])
+    const skillResults = results.filter(message => message.toolName !== 'tool_search')
+    expect(skillResults.map(message => message.toolName)).toEqual(['skill_load', 'skill_save', 'skill_list', 'skill_validate', 'skill_load'])
     expect(results.some(message => message.isError)).toBe(false)
     expect(await readFile(join(f.workspace, '.agents/skills/demo-verifier/SKILL.md'), 'utf8')).toBe(DEMO_SKILL)
     const workspaceId = conversation.conversation.workspaceId!

@@ -365,6 +365,18 @@ export const scriptedResponse: FauxResponseFactory = async (context, options) =>
   if (compactionResponse) return compactionResponse
   const memoryExtractionResponse = demoMemoryExtractionResponse(context)
   if (memoryExtractionResponse) return memoryExtractionResponse
+  const systemText = context.messages.filter(message => message.role === 'system').map(message => toolResultText(message)).join('\n')
+  if (systemText.includes('生成简短标题')) {
+    const raw = latestUserText(context)
+    const match = /"text"\s*:\s*"((?:[^"\\]|\\.)*)"/u.exec(raw)
+    let promptText = ''
+    if (match?.[1] !== undefined) {
+      try { promptText = JSON.parse(`"${match[1]}"`) as string } catch { promptText = match[1] }
+    }
+    const clean = promptText.replace(/\[[^\]]+\]\s*/gu, '').replace(/\s+/gu, ' ').trim()
+    const title = clean.slice(0, 18) || '演示会话'
+    return fauxAssistantMessage(fauxText(title))
+  }
   let lastUserIndex = -1
   for (let index = context.messages.length - 1; index >= 0; index--) {
     if (context.messages[index].role === 'user') {
@@ -379,6 +391,14 @@ export const scriptedResponse: FauxResponseFactory = async (context, options) =>
     !toolNames.has(name) && toolNames.has('codemode')
       ? fauxToolCall('codemode', { code: `return await tools.${name}(${JSON.stringify(args)})` }, { id })
       : fauxToolCall(name, args, { id })
+  const ensureDirectTools = (required: readonly string[], id: string) => {
+    const missing = required.filter(name => !toolNames.has(name))
+    if (missing.length === 0 || !toolNames.has('tool_search') || currentResults.some(message => message.toolName === 'tool_search')) return undefined
+    return fauxAssistantMessage(
+      fauxToolCall('tool_search', { query: missing.join(' '), limit: Math.max(8, missing.length + 2) }, { id }),
+      { stopReason: 'toolUse' },
+    )
+  }
   if (userText.includes('[prompt-probe]')) return fauxAssistantMessage(fauxText('PROMPT_PROBE_OK'))
   if (userText.includes('[memory-write]')) {
     const root = currentResults.length === 0 ? demoMemoryRoot(context) : undefined
@@ -714,6 +734,8 @@ export const scriptedResponse: FauxResponseFactory = async (context, options) =>
     ])
   }
   if (userText.includes('[wetrack-analysis:')) {
+    const loadWetrack = ensureDirectTools(['wetrack_analysis_get', 'wetrack_analysis_save'], `demo-wetrack-search-${context.messages.length}`)
+    if (loadWetrack) return loadWetrack
     const defectNumber = /\[wetrack-analysis:(DTS\d+)\]/u.exec(userText)?.[1] ?? 'DTS000000001'
     const saved = currentResults.some(message => message.toolName === 'wetrack_analysis_save' && !message.isError)
     if (!saved) {
@@ -800,7 +822,10 @@ export const scriptedResponse: FauxResponseFactory = async (context, options) =>
     }
   }
   if (userText.includes('[goal]')) {
-    switch (currentResults.length) {
+    const loadGoal = ensureDirectTools(['create_goal', 'get_goal', 'update_goal'], `demo-goal-search-${runToken}`)
+    if (loadGoal) return loadGoal
+    const goalResults = currentResults.filter(message => message.toolName !== 'tool_search')
+    switch (goalResults.length) {
       case 0:
         return fauxAssistantMessage(fauxToolCall('create_goal', {
           objective: '完成演示迁移：核对清单、跑通验证并汇报结果',
@@ -844,6 +869,8 @@ export const scriptedResponse: FauxResponseFactory = async (context, options) =>
   const teamResults = currentResults.filter((message) => message.role === 'toolResult')
   const teamCount = (name: string): number => teamResults.filter((message) => message.toolName === name).length
   if (userText.includes('[team-message]')) {
+    const loadTeam = ensureDirectTools(['spawn_teammate', 'send_message', 'list_agents'], `demo-team-msg-search-${runToken}`)
+    if (loadTeam) return loadTeam
     if (teamCount('spawn_teammate') === 0) {
       return fauxAssistantMessage(fauxToolCall('spawn_teammate', {
         name: 'helper',
@@ -867,6 +894,8 @@ export const scriptedResponse: FauxResponseFactory = async (context, options) =>
     ])
   }
   if (userText.includes('[team-task]')) {
+    const loadTeam = ensureDirectTools(['team_task_create', 'team_task_update'], `demo-team-task-search-${runToken}`)
+    if (loadTeam) return loadTeam
     const createResult = teamResults.find((message) => message.toolName === 'team_task_create' && !message.isError)
     const taskId = /"id": "(task-\d+)"/u.exec(createResult === undefined ? '' : toolResultText(createResult))?.[1] ?? 'task-1'
     if (teamCount('team_task_create') === 0) {
@@ -898,6 +927,8 @@ export const scriptedResponse: FauxResponseFactory = async (context, options) =>
     ])
   }
   if (userText.includes('[team-wait-timeout]')) {
+    const loadTeam = ensureDirectTools(['spawn_teammate', 'wait_agent'], `demo-team-timeout-search-${runToken}`)
+    if (loadTeam) return loadTeam
     if (teamCount('spawn_teammate') === 0) {
       return fauxAssistantMessage(fauxToolCall('spawn_teammate', {
         name: 'slow-worker',
@@ -919,6 +950,8 @@ export const scriptedResponse: FauxResponseFactory = async (context, options) =>
     ])
   }
   if (userText.includes('[team-wait]')) {
+    const loadTeam = ensureDirectTools(['wait_agent'], `demo-team-wait-search-${runToken}`)
+    if (loadTeam) return loadTeam
     if (teamCount('wait_agent') === 0) {
       return fauxAssistantMessage(fauxToolCall('wait_agent', { timeout_ms: 10_000 }, { id: `demo-team-wait-${runToken}` }), { stopReason: 'toolUse' })
     }
@@ -928,6 +961,8 @@ export const scriptedResponse: FauxResponseFactory = async (context, options) =>
     ])
   }
   if (userText.includes('[team-replay]')) {
+    const loadTeam = ensureDirectTools(['spawn_teammate'], `demo-team-replay-search-${runToken}`)
+    if (loadTeam) return loadTeam
     // 一次运行里同名同提示调用两次：第二次走重放路径，必须复用第一次创建的
     // 成员，而不是再开一个子会话。
     if (teamCount('spawn_teammate') < 2) {
@@ -944,6 +979,8 @@ export const scriptedResponse: FauxResponseFactory = async (context, options) =>
     ])
   }
   if (userText.includes('[team-fork]')) {
+    const loadTeam = ensureDirectTools(['spawn_teammate'], `demo-team-fork-search-${runToken}`)
+    if (loadTeam) return loadTeam
     // spawn 前先做一轮在途工具调用，测试由此证明 fork 种子停在上一个已完成轮次，
     // 而不是复制本轮的半成品。
     if (teamCount(SHELL_TOOL) === 0) {
@@ -971,6 +1008,8 @@ export const scriptedResponse: FauxResponseFactory = async (context, options) =>
     ])
   }
   if (userText.includes('[team]')) {
+    const loadTeam = ensureDirectTools(['spawn_teammate', 'team_task_create', 'list_agents'], `demo-team-search-${runToken}`)
+    if (loadTeam) return loadTeam
     const spawns = teamCount('spawn_teammate')
     if (spawns === 0) {
       return fauxAssistantMessage(fauxToolCall('spawn_teammate', {

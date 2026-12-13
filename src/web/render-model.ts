@@ -42,7 +42,7 @@ export function toolActivity(name: string): ToolActivity {
   const id = name.toLocaleLowerCase()
   if (['read', 'read_file', 'readfile', 'read_text_file', 'cat'].includes(id)) return 'read'
   if (id === 'read_image') return 'readImage'
-  if (['grep', 'ripgrep', 'glob', 'search', 'search_files', 'list_files', 'find', 'find_files'].includes(id) || id.endsWith('_inspect')) return 'search'
+  if (['grep', 'ripgrep', 'glob', 'search', 'search_files', 'list_files', 'find', 'find_files', 'tool_search'].includes(id) || id.endsWith('_inspect')) return 'search'
   if (['write', 'write_file', 'writefile', 'create_file'].includes(id)) return 'write'
   if (['edit', 'edit_file', 'nativeedit', 'native_edit', 'apply_patch', 'patch'].includes(id)) return 'edit'
   if (['bash', 'pwsh', 'shell', 'shell_session', 'exec', 'exec_command', 'run_command', 'terminal', 'write_stdin'].includes(id) || id.startsWith('terminal_')) return 'commands'

@@ -349,6 +349,15 @@ export const api = {
   trajectory(id: string): Promise<string> {
     return requestText(`/api/conversations/${encodeURIComponent(id)}/trajectory`)
   },
+  /** 一个会话历次 Run 的 0-Token 效率评分卡（最新在前）。 */
+  conversationScorecards(id: string): Promise<{ scorecards: import('../shared/types.ts').RunScorecard[] }> {
+    return request(`/api/conversations/${encodeURIComponent(id)}/scorecards`)
+  },
+  /** 跨会话遥测汇总与高频行为统计。 */
+  telemetryOverview(limit?: number): Promise<import('../shared/types.ts').TelemetryOverview> {
+    const query = limit === undefined ? '' : `?limit=${encodeURIComponent(String(limit))}`
+    return request(`/api/telemetry/overview${query}`)
+  },
   listAutomations(): Promise<{ automations: Automation[] }> {
     return request('/api/automations')
   },

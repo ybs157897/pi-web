@@ -130,9 +130,18 @@ describe('default policy at the actual Pi provider boundary', () => {
     expect(request.tools).toContain('enter_plan_mode')
     expect(request.system?.sections?.['goal-policy']).toContain('create_goal')
     expect(request.tools).toContain('todo_write')
-    expect(request.tools).toContain('create_goal')
+    // 默认 compact 精简模式通过 tool_search / codemode 按需提供低频工具（create_goal 不占首轮 Schema）；
+    // 切到 full 全量直连模式时 create_goal 直接出现在 tools 列表。
+    expect(request.tools).toContain('tool_search')
+    expect(request.tools).not.toContain('create_goal')
     expect(detail.goal ?? null).toBeNull()
     expect(await readdir(f.options.workspace)).toEqual([])
+    await f.runtime.updateSettings({ toolLoading: 'full' })
+    const fullConv = await f.runtime.create({ title: 'Full tools policy' })
+    await send(f.runtime, fullConv.conversation.id, '[prompt-probe] full')
+    const fullRequest = currentRequest(f.requests, '[prompt-probe] full')
+    expect(fullRequest.tools).toContain('create_goal')
+    await f.runtime.updateSettings({ toolLoading: 'compact' })
   })
 
   // 验证项目指令边界：只加载绑定工作区根的 AGENTS.md（外部目录的内容不进提示词），

@@ -25,6 +25,7 @@ import {
 import type { Api, AssistantMessage, Message, Model, Usage, UserMessage } from '@earendil-works/pi-ai'
 import { estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate'
 import { captureSideCall } from './trajectory.ts'
+import { DriftAnchorsDoc, formatPinnedInvariants } from './drift-anchor.ts'
 
 /** 压缩扩展注册名，供装配与测试引用。 */
 export const COMPACTION_EXTENSION_NAME = 'pi-web-compaction'
@@ -80,14 +81,24 @@ const SUMMARY_ROOM_TOKENS = 16_384
 const PI_AI_MARGIN_TOKENS = 4_096
 /** 一次压缩除保留尾部之外至少要省出这么多 token 才值得做。 */
 const MIN_SAVINGS_TOKENS = 4_096
-/** 请求达到有效窗口的这个占比之后才开始裁剪。 */
-const PRUNE_TRIGGER_RATIO = 0.85
-/** 超过该长度的工具结果文本才参与裁剪。 */
-const PRUNE_THRESHOLD_CHARS = 8_192
+/** 读取 (0, 1] 区间的浮点比例环境变量；缺省或非法时回退 fallback。 */
+function ratioEnv(name: string, fallback: number): number {
+  const raw = process.env[name]
+  if (raw === undefined) return fallback
+  const value = Number(raw)
+  return Number.isFinite(value) && value > 0 && value <= 1 ? value : fallback
+}
+
+/** 请求达到有效窗口的这个占比之后开始裁剪旧工具结果（较早止血避免 O(N^2) 膨胀）。 */
+const PRUNE_TRIGGER_RATIO = ratioEnv('PI_WEB_PRUNE_TRIGGER_RATIO', 0.5)
+/** 绝对 token 软触发水位：超大窗口（如 1M）模型到达 48k 即开始裁剪旧工具结果，无需拖到 50 万 token。 */
+const PRUNE_SOFT_TRIGGER_TOKENS = positiveEnv('PI_WEB_PRUNE_SOFT_TRIGGER_TOKENS', 48_000)
+/** 超过该长度的旧工具结果文本才参与裁剪。 */
+const PRUNE_THRESHOLD_CHARS = 4_096
 /** 裁剪后保留的头部字符数。 */
-const PRUNE_HEAD_CHARS = 4_096
+const PRUNE_HEAD_CHARS = 1_600
 /** 裁剪后保留的尾部字符数。 */
-const PRUNE_TAIL_CHARS = 1_024
+const PRUNE_TAIL_CHARS = 800
 /** 裁剪时豁免的最近工具结果条数。 */
 const PRUNE_KEEP_RECENT_RESULTS = 4
 /** 裁剪占位标记，出现在被裁剪文本的中缝。 */
@@ -251,6 +262,16 @@ function clip(text: string, max: number): string {
 function pruneText(text: string): string | null {
   if (text.length <= PRUNE_THRESHOLD_CHARS) return null
   return `${text.slice(0, PRUNE_HEAD_CHARS)}${PRUNE_MARKER}${text.slice(text.length - PRUNE_TAIL_CHARS)}`
+}
+
+/**
+ * 功能：计算旧工具结果裁剪的触发 token 水位。
+ * 内部逻辑：取有效窗口比例（默认 50%）与绝对软上限（默认 48k）的较小值，避免 1M 窗口模型
+ * 积攒数十万 token 旧日志后再裁剪。
+ */
+export function pruneTriggerTokens(model: { contextWindow: number }): number {
+  const budget = compactionBudget(model)
+  return Math.min(Math.floor(budget * PRUNE_TRIGGER_RATIO), PRUNE_SOFT_TRIGGER_TOKENS)
 }
 
 /**
@@ -516,20 +537,24 @@ export function buildSummaryRequest(options: {
   firstKept: EntryId
   instructions?: string
   model: Pick<Model<Api>, 'contextWindow' | 'maxTokens'>
+  /** 跨模型摘要（如走独立的轻量辅助模型）无法命中原会话前缀缓存，直接走更轻量的 serialized 转录。 */
+  preferSerialized?: boolean
   now?: number
 }): SummaryRequest {
   const now = options.now ?? Date.now()
-  const kept = keptBoundary(options.view, options.firstKept)
-  const cached: Message[] = [
-    ...options.view.messages,
-    { role: 'user', content: [{ type: 'text', text: summaryAsk(kept, options.instructions) }], timestamp: now } satisfies UserMessage,
-  ]
-  const room = options.model.contextWindow - estimateMessagesTokens(cached) - PI_AI_MARGIN_TOKENS
-  if (room >= SUMMARY_ROOM_TOKENS) {
-    return {
-      mode: 'cached',
-      messages: cached,
-      maxTokens: Math.max(1_024, Math.min(SUMMARY_MAX_TOKENS, options.model.maxTokens, room)),
+  if (options.preferSerialized !== true) {
+    const kept = keptBoundary(options.view, options.firstKept)
+    const cached: Message[] = [
+      ...options.view.messages,
+      { role: 'user', content: [{ type: 'text', text: summaryAsk(kept, options.instructions) }], timestamp: now } satisfies UserMessage,
+    ]
+    const room = options.model.contextWindow - estimateMessagesTokens(cached) - PI_AI_MARGIN_TOKENS
+    if (room >= SUMMARY_ROOM_TOKENS) {
+      return {
+        mode: 'cached',
+        messages: cached,
+        maxTokens: Math.max(1_024, Math.min(SUMMARY_MAX_TOKENS, options.model.maxTokens, room)),
+      }
     }
   }
   const transcript = `总结上方正在压缩的对话。摘要不包含已原样保留的尾部消息。\n\n<conversation>\n${serializeForSummary(options.shadowed)}\n</conversation>\n\n${summaryAsk(undefined, options.instructions)}`
@@ -723,10 +748,14 @@ function addUsage(total: Usage, usage: Usage): void {
 /* Extension                                                           */
 /* ------------------------------------------------------------------ */
 
-/** 压缩扩展的装配选项：惰性 harness 引用与可选的策略覆盖（测试注入）。 */
+/** 压缩扩展的装配选项：惰性 harness 引用、可选轻量摘要模型、思考档查询与策略覆盖（测试注入）。 */
 export interface CompactionExtensionOptions {
   /** 惰性解析：扩展在 `Harness.open` 返回之前就已安装。 */
   harness: () => Harness | undefined
+  /** 可选轻量摘要模型：配置且不同于会话模型时，以 serialized 路径低费率生成摘要。 */
+  summaryModel?: () => { provider: string; modelId: string } | undefined
+  /** 查询模型支持的思考等级：摘要属于事实提炼，默认压到 off/minimal/low 避免继承主会话 high 档耗时。 */
+  supportedThinkingLevels?: (provider: string, modelId: string) => readonly string[] | undefined
   policy?: typeof COMPACTION_POLICY
 }
 
@@ -767,10 +796,22 @@ export function createCompactionExtension(options: CompactionExtensionOptions): 
     const [view, agent] = await Promise.all([conversation.context(context), conversation.agent(context)])
     const model = agent.model === undefined ? undefined : api.models.getModel(agent.model.provider, agent.model.modelId)
     if (model === undefined) return
+    // 1M 级超大窗口推理模型（如 deepseek-v4.1-flash 声明 1M / maxTokens 384K）：
+    // 实测上游在 ~900K 真实输入处触发 400 context_length_exceeded，且代码估算比真实分词低 ~1.44x。
+    // 未显式配置 PI_WEB_CONTEXT_BUDGET 时，对 ≥500K 窗口按 82% 安全上限发起提前后台压缩，避免硬撞 400。
+    const effectiveModel = configuredContextBudget() === undefined && model.contextWindow >= 500_000
+      ? { contextWindow: Math.floor(model.contextWindow * 0.82) }
+      : model
     // 平台拥有它自己压缩的阈值；见 `ownsCompactionThreshold`。
     const tokens = estimateContextTokens(view)
-    if (!ownsCompactionThreshold(tokens, model, policy)) return
-    if (!shouldCompactContext(tokens, model, policy)) return
+    if (effectiveModel === model) {
+      if (!ownsCompactionThreshold(tokens, model, policy)) return
+      if (!shouldCompactContext(tokens, model, policy)) return
+    } else {
+      const platform = model.contextWindow - policy.reserveTokens
+      if (tokens > platform) return
+      if (!shouldCompactContext(tokens, effectiveModel, policy)) return
+    }
     const live = await api.snapshot(LiveDoc, api.conversationId, context)
     if ((live?.compactions?.length ?? 0) > 0) return
     inflight.add(id)
@@ -783,15 +824,14 @@ export function createCompactionExtension(options: CompactionExtensionOptions): 
     }
   }
 
-  /** GenerationTask.beforeRequest：压力触发工具结果裁剪——达到窗口 85% 时对出站消息做 prune。 */
+  /** GenerationTask.beforeRequest：压力触发工具结果裁剪——达到窗口 50% 或 48k 软上限时对旧工具输出做 prune。 */
   const beforeRequest = async (request: { messages: readonly Message[] }, api: HookApi, context: Context) => {
     const conversation = await conversationFor(api, context)
     if (conversation === undefined) return undefined
     const agent = await conversation.agent(context)
     const model = agent.model === undefined ? undefined : api.models.getModel(agent.model.provider, agent.model.modelId)
     if (model === undefined) return undefined
-    const budget = compactionBudget(model)
-    if (estimateMessagesTokens(request.messages) < budget * PRUNE_TRIGGER_RATIO) return undefined
+    if (estimateMessagesTokens(request.messages) < pruneTriggerTokens(model)) return undefined
     const pruned = pruneToolResults(request.messages)
     return pruned === request.messages ? undefined : { messages: pruned }
   }
@@ -820,27 +860,53 @@ export function createCompactionExtension(options: CompactionExtensionOptions): 
       conversation.agent(context),
       api.snapshot(ProviderDoc, api.conversationId, context),
     ])
-    const model = agent.model === undefined ? undefined : api.models.getModel(agent.model.provider, agent.model.modelId)
+    const preferred = options.summaryModel?.()
+    const preferredModel = preferred === undefined ? undefined : api.models.getModel(preferred.provider, preferred.modelId)
+    const usingFastSummary = preferred !== undefined
+      && preferredModel !== undefined
+      && (agent.model === undefined || preferred.provider !== agent.model.provider || preferred.modelId !== agent.model.modelId)
+    const route = usingFastSummary ? preferred : agent.model
+    const model = usingFastSummary
+      ? preferredModel
+      : agent.model === undefined ? undefined : api.models.getModel(agent.model.provider, agent.model.modelId)
     if (model === undefined) return undefined
+    // 同模型 cached-prefix 摘要必须发送与主生成 beforeRequest 逐字节一致的前缀：
+    // 超过裁剪水位时先做同一份 pruneToolResults，否则超过 48k 后的每次压缩都会击穿 50x 折扣缓存。
+    const effectiveView = !usingFastSummary && estimateMessagesTokens(view.messages) >= pruneTriggerTokens(model)
+      ? { ...view, messages: pruneToolResults(view.messages) }
+      : view
     const request = buildSummaryRequest({
-      view,
+      view: effectiveView,
       shadowed: compaction.messages,
       firstKept: compaction.firstKept,
       ...(compaction.instructions === undefined ? {} : { instructions: compaction.instructions }),
       model,
+      ...(usingFastSummary ? { preferSerialized: true } : {}),
     })
     let answer: AssistantMessage
+    // 同模型 cached-prefix 摘要必须保持与主会话一致的 reasoning 档位，才能命中上游 50x 折扣前缀缓存
+    // （实测改低 reasoning 会改变 DeepSeek 缓存键导致 cacheRead 归零）；仅跨模型走 serialized 路径时压低思考档。
+    let summaryReasoning: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined
+    if (usingFastSummary) {
+      const supported = route === undefined ? undefined : options.supportedThinkingLevels?.(route.provider, route.modelId)
+      if (supported !== undefined && !supported.includes('off')) {
+        if (supported.includes('minimal')) summaryReasoning = 'minimal'
+        else if (supported.includes('low')) summaryReasoning = 'low'
+      }
+    } else if (agent.thinkingLevel !== 'off') {
+      summaryReasoning = agent.thinkingLevel
+    }
     const summaryOptions = {
       maxTokens: request.maxTokens,
-      ...(provider?.sessionId === undefined ? {} : { sessionId: provider.sessionId }),
-      ...(agent.thinkingLevel === 'off' ? {} : { reasoning: agent.thinkingLevel }),
+      ...(usingFastSummary ? {} : (provider?.sessionId === undefined ? {} : { sessionId: provider.sessionId })),
+      ...(summaryReasoning === undefined ? {} : { reasoning: summaryReasoning }),
       ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
     }
     const summaryInput = { messages: request.messages }
     try {
       answer = await captureSideCall(
         { conversationId: api.conversationId, purpose: 'compaction-summary' },
-        agent.model,
+        route,
         summaryInput,
         () => api.models.completeSimple(model, summaryInput, summaryOptions),
         summaryOptions,
@@ -870,7 +936,9 @@ export function createCompactionExtension(options: CompactionExtensionOptions): 
       await api.memo<SummaryMemo>(SUMMARY_MEMO, { failed: 'summary did not match the checkpoint contract' }, context)
       return undefined
     }
-    const withFiles = [stripFileLists(summary), formatFileLists(extractFileLists(compaction.messages))]
+    const anchors = await api.snapshot(DriftAnchorsDoc, api.conversationId, context)
+    const pinnedInvariants = formatPinnedInvariants(anchors)
+    const withFiles = [stripFileLists(summary), formatFileLists(extractFileLists(compaction.messages)), pinnedInvariants]
       .filter(part => part.trim() !== '').join('\n\n')
     const shadowedTokens = estimateMessagesTokens(compaction.messages)
     if (framedSummaryTokens(withFiles) >= shadowedTokens) {

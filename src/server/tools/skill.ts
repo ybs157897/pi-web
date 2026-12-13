@@ -3,6 +3,7 @@ import type { Context } from '@earendil-works/chord/context'
 import { realpath } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { CODEMODE_TOOL_NAME } from '@earendil-works/pi-durable/codemode'
+import { TOOL_SEARCH_TOOL_NAME } from '@earendil-works/pi-durable/tool-search'
 import {
   defineDoc,
   defineExtension,
@@ -222,19 +223,26 @@ function callableToolNames(input: {
   agent: {
     tools: readonly { name: string }[]
     callable: readonly { name: string }[]
+    deferred?: readonly { name: string }[]
   }
 }): {
   direct: string[]
   viaCodemode: string[]
+  viaToolSearch: string[]
 } {
   const names = [...SKILL_TOOLS]
   const requestTools = new Set(input.agent.tools.map(tool => tool.name))
   const callableTools = new Set(input.agent.callable.map(tool => tool.name))
+  const deferredTools = new Set((input.agent.deferred ?? []).map(tool => tool.name))
   const codeModeAvailable = requestTools.has(CODEMODE_TOOL_NAME)
-  return {
-    direct: names.filter(name => requestTools.has(name)),
-    viaCodemode: codeModeAvailable ? names.filter(name => callableTools.has(name) && !requestTools.has(name)) : [],
-  }
+  const toolSearchAvailable = requestTools.has(TOOL_SEARCH_TOOL_NAME)
+  const direct = names.filter(name => requestTools.has(name))
+  const viaCodemode = codeModeAvailable ? names.filter(name => callableTools.has(name) && !requestTools.has(name)) : []
+  const viaCodemodeSet = new Set(viaCodemode)
+  const viaToolSearch = toolSearchAvailable
+    ? names.filter(name => deferredTools.has(name) && !requestTools.has(name) && !viaCodemodeSet.has(name))
+    : []
+  return { direct, viaCodemode, viaToolSearch }
 }
 
 /** 全部技能工具名单（四个）。 */
@@ -242,19 +250,22 @@ const SKILL_TOOLS = ['skill_list', 'skill_load', 'skill_save', 'skill_validate']
 
 /**
  * 功能：渲染"本次请求可调用的技能工具"说明。
- * 内部逻辑：直接工具与经 codemode 工具分别成行列出；两类都为空时返回 undefined
- * （section 因此整体不注入）。
+ * 内部逻辑：直接工具、经 codemode 工具与经 tool_search 按需加载工具分别成行列出；
+ * 全部为空时返回 undefined（section 因此整体不注入）。
  * @param route callableToolNames 的结果。
  * @returns 说明文本或 undefined。
  */
 function callableInstruction(route: ReturnType<typeof callableToolNames>): string | undefined {
-  if (route.direct.length === 0 && route.viaCodemode.length === 0) return undefined
+  if (route.direct.length === 0 && route.viaCodemode.length === 0 && route.viaToolSearch.length === 0) return undefined
   const lines = ['本请求可调用的技能工具：']
   if (route.direct.length > 0) {
     lines.push(`- 直接工具：${route.direct.map(name => `\`${name}\``).join(', ')}。`)
   }
   if (route.viaCodemode.length > 0) {
     lines.push(`- 通过 \`codemode\`：\`${route.viaCodemode.join('\`, `')}\`；在脚本内按 \`await tools.<name>({ ... })\` 调用。`)
+  }
+  if (route.viaToolSearch.length > 0) {
+    lines.push(`- 按需加载：${route.viaToolSearch.map(name => `\`${name}\``).join(', ')}；先用 \`${TOOL_SEARCH_TOOL_NAME}\` 加载后再调用。`)
   }
   lines.push('未列在上方的技能工具，不要调用或承诺使用。')
   return lines.join('\n')
@@ -399,7 +410,7 @@ function renderSkillSection(store: SkillStore) {
     // 新放入的技能会主动亮相，而不是等模型想到调用 skill_list。
     const newSkills = catalog === undefined ? undefined : renderNewSkills(shownSkillIds(input.shown?.['skills-policy']), catalog)
     const saved = await input.read.snapshot(LoadedSkills, input.conversationId, context)
-    const available = new Set([...route.direct, ...route.viaCodemode])
+    const available = new Set([...route.direct, ...route.viaCodemode, ...route.viaToolSearch])
     let workspace: string | undefined
     try {
       const cwd = input.env?.cwd

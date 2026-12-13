@@ -18,9 +18,12 @@ import { clampThinkingLevel } from '../model/catalog.ts'
 import { modelWithinAllowlist } from '../model/allowlist.ts'
 import { projectConversation } from '../conversation/projection.ts'
 import { CODEMODE_TOOL_NAME } from '@earendil-works/pi-durable/codemode'
-import { CODEMODE_EXTENSION_NAME, READ_ONLY_TOOLS } from './helpers.ts'
+import { TOOL_SEARCH_TOOL_NAME } from '@earendil-works/pi-durable/tool-search'
+import { CODEMODE_EXTENSION_NAME, DEFERRED_BUILTIN_TOOLS, DEFECT_ANALYSIS_PRELOAD_TOOLS, READ_ONLY_TOOLS } from './helpers.ts'
 import { WORK_POLICY_EXTENSION_NAME } from '../conversation/work-policy.ts'
 import { COMPACTION_EXTENSION_NAME } from '../conversation/compaction.ts'
+import { DRIFT_ANCHOR_EXTENSION_NAME } from '../conversation/drift-anchor.ts'
+import { LONG_TASK_GUARD_EXTENSION_NAME } from '../conversation/long-task-guard.ts'
 import { TRAJECTORY_EXTENSION_NAME } from '../conversation/trajectory.ts'
 import { MEMORY_EXTENSION_NAME } from '../memory/policy.ts'
 import { PLUGIN_REFERENCE_EXTENSION_NAME } from '../plugins/reference.ts'
@@ -256,15 +259,23 @@ export function createCore(deps: CoreDeps) {
   const buildAgentChange = async (workspaceId: string, accessMode: AccessMode, overrides: {
     model?: UiModelRef
     thinkingLevel?: ThinkingLevel
+    preloadTools?: readonly string[]
   } = {}): Promise<AgentChange> => {
     const workspace = workspaceFiles.workspace(workspaceId)
     const installed = deps.installedExtensions()
     const installedByName = new Map(installed.map(extension => [extension.name, extension]))
     const state = appState.snapshot()
     const codemodeMode = state.settings.codemodeMode
-    // 所有已装扩展全量开启：插件开关不再暴露，遗留的按插件状态不得停用任何扩展。
-    // Pi code mode 是唯一呈现开关：`off` 到处移除该扩展，`on`/`only` 保留原生工具可见。
-    const extensionNames = [...new Set([WORK_POLICY_EXTENSION_NAME, COMPACTION_EXTENSION_NAME, TRAJECTORY_EXTENSION_NAME, MEMORY_EXTENSION_NAME, PLUGIN_REFERENCE_EXTENSION_NAME, EXECUTION_POLICY_EXTENSION_NAME, HOOKS_EXTENSION_NAME, MANAGE_HOOKS_EXTENSION_NAME, ...installed.map(extension => extension.name)])]
+    const toolLoading = state.settings.toolLoading
+    // Cache-First 扩展排布：固定核心在前 → 静态工具扩展在中间 → 易变动态 section
+    // （memory、plugin-reference）与最终守卫（execution-policy）置尾，避免动态变化
+    // 击穿前面全部静态前缀缓存。
+    const tailNames = [MEMORY_EXTENSION_NAME, PLUGIN_REFERENCE_EXTENSION_NAME, EXECUTION_POLICY_EXTENSION_NAME]
+    const tailSet = new Set<string>(tailNames)
+    const headNames = [WORK_POLICY_EXTENSION_NAME, LONG_TASK_GUARD_EXTENSION_NAME, COMPACTION_EXTENSION_NAME, DRIFT_ANCHOR_EXTENSION_NAME, TRAJECTORY_EXTENSION_NAME, HOOKS_EXTENSION_NAME]
+    const middleNames = [MANAGE_HOOKS_EXTENSION_NAME, ...installed.map(extension => extension.name)]
+      .filter(name => !tailSet.has(name))
+    const extensionNames = [...new Set([...headNames, ...middleNames, ...tailNames])]
       .filter(name => codemodeMode !== 'off' || name !== CODEMODE_EXTENSION_NAME)
     const extensions: Extension[] = extensionNames.map(name => {
       const extension = installedByName.get(name)
@@ -277,12 +288,29 @@ export function createCore(deps: CoreDeps) {
       if (accessMode === 'readOnly' && !READ_ONLY_TOOLS.has(tool.name) && !tool.name.startsWith('wetrack_analysis_')) return []
       return [tool]
     })
-    // Pi 的 `codemode.mode: only`：模型只看到脚本工具，已启用工具仍可被嵌套调用
-    // （正是脚本可达的通道）。`null` 在会话离开 `only` 时清除存档过滤——这里
-    // `undefined`（不改）是不够的。
-    const modelTools = codemodeMode === 'only' && extensions.some(extension => extension.name === CODEMODE_EXTENSION_NAME)
-      ? tools.filter(tool => tool.name === CODEMODE_TOOL_NAME)
-      : null
+    // 工具直连集由 codemodeMode 与 toolLoading 共同决定：
+    // - codemode only：模型只见 codemode 单工具，其余走脚本嵌套调用；
+    // - toolLoading full：全部内置 deferred 工具一并直连（仍尊重 MCP 自身的 deferred 暴露）；
+    // - toolLoading compact（默认）：仅直连核心高频工具 + tool_search，低频内置工具按需加载；
+    //   若指定了 preloadTools（如 defectAnalysis 预加载 wetrack_analysis_*），一并加入 add。
+    let modelTools: AgentChange['modelTools']
+    if (codemodeMode === 'only' && extensions.some(extension => extension.name === CODEMODE_EXTENSION_NAME)) {
+      modelTools = tools.filter(tool => tool.name === CODEMODE_TOOL_NAME)
+    } else if (toolLoading === 'full') {
+      const builtinDeferred = tools.filter(tool => tool.deferred === true && DEFERRED_BUILTIN_TOOLS.has(tool.name))
+      const hasExternalDeferred = tools.some(tool => tool.deferred === true && !DEFERRED_BUILTIN_TOOLS.has(tool.name))
+      const toolSearch = tools.find(tool => tool.name === TOOL_SEARCH_TOOL_NAME)
+      modelTools = {
+        ...(builtinDeferred.length > 0 ? { add: builtinDeferred } : {}),
+        ...(!hasExternalDeferred && toolSearch !== undefined ? { remove: [toolSearch] } : {}),
+      }
+    } else {
+      const preloadSet = new Set(overrides.preloadTools ?? [])
+      const preloaded = preloadSet.size === 0
+        ? []
+        : tools.filter(tool => tool.deferred === true && preloadSet.has(tool.name))
+      modelTools = preloaded.length > 0 ? { add: preloaded } : null
+    }
     const requestedModel = overrides.model
     let model = requestedModel ?? state.settings.defaultModel ?? modelRuntime.defaultModel
     if (model && !modelRuntime.models.getModel(model.provider, model.modelId)) {
@@ -349,10 +377,12 @@ export function createCore(deps: CoreDeps) {
         const settings = appState.snapshot().settings
         const workspace = selectedWorkspace(metadata.workspaceId ?? undefined)
         const accessMode = metadata.accessMode ?? settings.defaultAccessMode
+        const kind = (await harness.snapshot(CONVERSATION_KIND, record.id, CTX))?.kind
         const agent = await conversation.agent(CTX)
         const change = await buildAgentChange(workspace.id, accessMode, {
           ...(agent.model ? { model: agent.model } : {}),
           ...(agent.thinkingLevel ? { thinkingLevel: agent.thinkingLevel } : {}),
+          ...(kind === 'defectAnalysis' ? { preloadTools: DEFECT_ANALYSIS_PRELOAD_TOOLS } : {}),
         })
         await conversation.configure(change, CTX)
       } catch {
@@ -361,6 +391,15 @@ export function createCore(deps: CoreDeps) {
     }
   }
 
+
+  /** 读取当前生效的轻量辅助模型（存在于目录且在白名单内）；未配置或失效时返回 undefined。 */
+  const resolveFastModel = (): UiModelRef | undefined => {
+    const candidate = appState.snapshot().settings.fastModel
+    if (candidate === undefined) return undefined
+    if (!modelRuntime.models.getModel(candidate.provider, candidate.modelId)) return undefined
+    if (!modelWithinAllowlist(modelAllowlist(), candidate)) return undefined
+    return { provider: candidate.provider, modelId: candidate.modelId }
+  }
 
   return {
     setHarness,
@@ -377,6 +416,7 @@ export function createCore(deps: CoreDeps) {
     firstAllowedModel,
     firstAvailableAllowedModel,
     assertConversationModelAllowed,
+    resolveFastModel,
     buildAgentChange,
     syncIdleAgents,
   }

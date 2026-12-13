@@ -107,6 +107,20 @@ describe('tool row summaries', () => {
     expect(build('glob', { path: 'src' }).summary).toBe('src')
   })
 
+  // tool_search 按需加载工具拥有专属标题与已加载工具列表摘要，不回退到通用「工具调用」。
+  it('renders tool_search with a dedicated title and loaded tool summary', () => {
+    expect(toolRowTitle('tool_search', zh, true)).toBe('正在加载工具')
+    expect(toolRowTitle('tool_search', zh, false)).toBe('按需加载工具')
+    expect(toolRowTitle('tool_search', en, false)).toBe('Load tools')
+
+    const loaded = build('tool_search', { query: 'create_goal get_goal' }, { details: { loaded: ['create_goal', 'get_goal'] } })
+    expect(loaded.title).toBe('按需加载工具')
+    expect(loaded.summary).toBe('已加载 2 个：create_goal, get_goal')
+
+    const searching = build('tool_search', { query: 'spawn_teammate' })
+    expect(searching.summary).toBe('检索 spawn_teammate')
+  })
+
   // read 行维持「路径优先」摘要，与搜索行（查询优先）形成对照。
   it('keeps path-first summaries for file reads', () => {
     expect(build('read', { path: 'a.ts' }).summary).toBe('a.ts')

@@ -10,7 +10,7 @@ pi-web 在 Pi Durable 内建压缩之上加一层自己的扩展（`pi-web-compa
 
 ## 第一层：压力裁剪（beforeRequest）
 
-`GenerationTask.beforeRequest` 在估算请求 token 超过有效窗口 85% 时，把最老的工具结果（保留最近 4 条不动）中超过 8,192 字符的文本块中间段替换为头 4,096 + 标记 + 尾 1,024（[compaction.ts:205](../../src/server/conversation/compaction.ts)、[compaction.ts:665](../../src/server/conversation/compaction.ts)）。裁剪刻意无状态：不改存储，同样压力产生相同请求字节，暖前缀跨回合稳定。
+`GenerationTask.beforeRequest` 在估算请求 token 超过有效窗口 50% 或 48,000 软上限（两者取小）时，把最老的工具结果（保留最近 4 条不动）中超过 4,096 字符的文本块中间段替换为头 1,600 + 标记 + 尾 800（[compaction.ts](../../src/server/conversation/compaction.ts)）。裁剪刻意无状态：不改存储，同样压力产生相同请求字节，暖前缀跨回合稳定。
 
 ## 第二层：预算触发
 

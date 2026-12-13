@@ -7,10 +7,11 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
-import { AgentDoc, defineDoc, type ConversationRecord, type ConversationView, type ConversationId, type EntryId, type SubmissionId, type TaskId, type Tx, type UserInput } from '@earendil-works/pi-durable'
+import { AgentDoc, defineDoc, type ConversationRecord, type ConversationView, type ConversationId, type EntryId, type Extension, type SubmissionId, type TaskId, type Tx, type UserInput } from '@earendil-works/pi-durable'
 import type { Usage } from '@earendil-works/pi-ai'
 import type { JsonValue } from '@earendil-works/chord'
 import { CODEMODE_TOOL_NAME } from '@earendil-works/pi-durable/codemode'
+import { TOOL_SEARCH_TOOL_NAME } from '@earendil-works/pi-durable/tool-search'
 import type { AccessMode, SubmitInput, ThinkingLevel } from '../../shared/types.ts'
 import type { AttachmentReference } from '../workspace/files.ts'
 import { inheritPlanConstraint, EXECUTION_POLICY_EXTENSION_NAME } from '../conversation/execution-policy.ts'
@@ -18,6 +19,8 @@ import { WORK_POLICY_EXTENSION_NAME } from '../conversation/work-policy.ts'
 import { COMPACTION_EXTENSION_NAME } from '../conversation/compaction.ts'
 import { MEMORY_EXTENSION_NAME } from '../memory/policy.ts'
 import { PLUGIN_REFERENCE_EXTENSION_NAME } from '../plugins/reference.ts'
+import { LONG_TASK_GUARD_EXTENSION_NAME } from '../conversation/long-task-guard.ts'
+import { DRIFT_ANCHOR_EXTENSION_NAME } from '../conversation/drift-anchor.ts'
 import { SUBAGENT_TOOL } from '../tools/subagent.ts'
 import { TEAM_TOOL_NAMES } from '../tools/team.ts'
 import { SKILL_READ_TOOLS } from '../tools/skill.ts'
@@ -35,6 +38,8 @@ export type ConversationMetadata = {
   /** 客户端最近一次查看该会话的时间；侧栏未读标记用它与 updatedAt 比较。 */
   seenAt: number
   titleSource: 'auto' | 'user'
+  /** 是否已完成过一次自动标题修订；为 true 时后续用户消息不再重复发起旁路标题请求。 */
+  titleRevised: boolean
   queueCreatedAt: Record<string, number>
   requestReceipts: Record<string, { fingerprint: string; submissionId: number | null; status: 'pending' | 'accepted' }>
   workspaceId: string | null
@@ -64,6 +69,7 @@ export const META = defineDoc<ConversationMetadata>({
     pinned: false,
     seenAt: Date.now(),
     titleSource: 'auto',
+    titleRevised: false,
     queueCreatedAt: {},
     requestReceipts: {},
     workspaceId: null,
@@ -87,14 +93,47 @@ export const SUPPORTED_THINKING = new Set<ThinkingLevel>(['off', 'minimal', 'low
 /** Pi code mode 扩展在注册表中的名称（`createCodemodeExtension`）。 */
 export const CODEMODE_EXTENSION_NAME = 'codemode'
 /** 只读会话保留的工具：读类工具加上不触碰工作区状态的交互类工具。 */
-export const READ_ONLY_TOOLS = new Set(['read', 'list_files', 'search_files', 'glob', 'grep', 'todo_write', 'ask_user_question', 'exit_plan_mode', CODEMODE_TOOL_NAME, SUBAGENT_TOOL, ...TEAM_TOOL_NAMES, ...SKILL_READ_TOOLS, ...GOAL_TOOL_NAMES])
+export const READ_ONLY_TOOLS = new Set(['read', 'list_files', 'search_files', 'glob', 'grep', 'todo_write', 'ask_user_question', 'exit_plan_mode', CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME, SUBAGENT_TOOL, ...TEAM_TOOL_NAMES, ...SKILL_READ_TOOLS, ...GOAL_TOOL_NAMES])
+/**
+ * 精简工具加载模式（toolLoading: 'compact'）下标为 deferred 的低频/专项内置工具：
+ * 首轮不注入完整 JSON Schema（省 ~60–70% 固定工具 Token），但始终保留在 codemode 脚本
+ * 可调用集与 tool_search 搜索集中；defectAnalysis 会话会自动预加载 wetrack_analysis_*。
+ */
+export const DEFERRED_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
+  'browser',
+  'manage_hooks',
+  'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
+  'wetrack_analysis_save', 'wetrack_analysis_get', 'wetrack_analysis_detail', 'wetrack_analysis_list',
+  'get_goal', 'create_goal', 'update_goal',
+  'skill_list', 'skill_save', 'skill_validate',
+  ...TEAM_TOOL_NAMES,
+])
+/** 缺陷分析会话预加载的直连工具（即使在 compact 模式下也无需先 tool_search）。 */
+export const DEFECT_ANALYSIS_PRELOAD_TOOLS: readonly string[] = [
+  'wetrack_analysis_save', 'wetrack_analysis_get', 'wetrack_analysis_detail', 'wetrack_analysis_list',
+]
+
+/**
+ * 功能：为扩展中命中 deferredNames 的工具打上 `deferred: true` 标记（返回新对象，不修改原扩展）。
+ * 内部逻辑：在 runtime 装配层集中标注，既保持工具单测独立无副作用，又支持按需加载降本。
+ */
+export function deferExtensionTools(extension: Extension, deferredNames: ReadonlySet<string>): Extension {
+  if (!extension.tools || extension.tools.length === 0) return extension
+  let changed = false
+  const tools = extension.tools.map(tool => {
+    if (!deferredNames.has(tool.name) || tool.deferred === true) return tool
+    changed = true
+    return { ...tool, deferred: true as const }
+  })
+  return changed ? { ...extension, tools } : extension
+}
 /**
  * 与 execution-policy.ts 的 `PLAN_TOOLS` 保持一致。来自插件页面的工具调用是第二执行
  * 入口，因此同样适用计划模式的工具白名单。
  */
 export const PLUGIN_UI_PLAN_TOOLS = new Set([
   'read', 'list_files', 'search_files', 'glob', 'grep', 'skill_list', 'skill_load', 'skill_validate',
-  'ask_user_question', 'exit_plan_mode', 'get_goal', 'codemode',
+  'ask_user_question', 'exit_plan_mode', 'get_goal', 'codemode', TOOL_SEARCH_TOOL_NAME,
   'subagent', 'spawn_teammate', 'list_agents', 'wait_agent', 'interrupt_agent',
   'team_task_list', 'team_task_get',
 ])
@@ -104,21 +143,24 @@ export const PLUGIN_UI_PLAN_TOOLS = new Set([
  * @param tx 当前事务
  * @param record 会话记录
  * @returns 无返回
- * 内部逻辑：把五个必需扩展名按序补到 agent.extensions（数组形态 unshift、对象形态
- * 合并 add 并从 remove 中剔除）；有属主的会话再继承属主的计划模式约束。
+ * 内部逻辑：按 Cache-First 顺序补齐必需扩展（静态核心在前、易变动态 memory/plugin-reference
+ * 与 execution-policy 在后）；有属主的会话再继承属主的计划模式约束。
  */
 export async function ensureRuntimePolicy(tx: Tx, record: ConversationRecord): Promise<void> {
   const conversationId = record.id
   const agent = await tx.doc(AgentDoc, conversationId)
   const extensions = agent.extensions
-  const required = [WORK_POLICY_EXTENSION_NAME, COMPACTION_EXTENSION_NAME, MEMORY_EXTENSION_NAME, PLUGIN_REFERENCE_EXTENSION_NAME, EXECUTION_POLICY_EXTENSION_NAME]
+  const headRequired = [WORK_POLICY_EXTENSION_NAME, LONG_TASK_GUARD_EXTENSION_NAME, COMPACTION_EXTENSION_NAME, DRIFT_ANCHOR_EXTENSION_NAME]
+  const tailRequired = [MEMORY_EXTENSION_NAME, PLUGIN_REFERENCE_EXTENSION_NAME, EXECUTION_POLICY_EXTENSION_NAME]
+  const allRequired = [...headRequired, ...tailRequired]
   if (Array.isArray(extensions)) {
-    for (const name of required) if (!extensions.includes(name)) extensions.unshift(name)
+    for (const name of [...headRequired].reverse()) if (!extensions.includes(name)) extensions.unshift(name)
+    for (const name of tailRequired) if (!extensions.includes(name)) extensions.push(name)
   } else if (extensions !== undefined) {
     agent.extensions = {
       ...extensions,
-      add: [...new Set([...required, ...extensions.add ?? []])],
-      ...(extensions.remove === undefined ? {} : { remove: extensions.remove.filter(name => !required.includes(name)) }),
+      add: [...new Set([...headRequired, ...extensions.add ?? [], ...tailRequired])],
+      ...(extensions.remove === undefined ? {} : { remove: extensions.remove.filter(name => !allRequired.includes(name)) }),
     }
   }
   if (record.owner) await inheritPlanConstraint(tx, conversationId, record.owner.conversationId)
@@ -370,6 +412,7 @@ export function cloneMetadata(value: Readonly<ConversationMetadata>): Conversati
     // 升级时不会让所有历史会话同时亮起未读点。
     seenAt: value.seenAt ?? value.updatedAt,
     titleSource: value.titleSource,
+    titleRevised: value.titleRevised ?? false,
     queueCreatedAt: { ...value.queueCreatedAt },
     requestReceipts: structuredClone(value.requestReceipts),
     workspaceId: value.workspaceId,

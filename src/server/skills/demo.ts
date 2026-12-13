@@ -1,4 +1,5 @@
 import { fauxAssistantMessage, fauxText, fauxToolCall, type FauxResponseFactory } from '@earendil-works/pi-ai'
+import { getCurrentTools, normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 
 /** 演示用技能正文（demo-verifier），由脚本按需保存到技能根。 */
 export const DEMO_SKILL = [
@@ -37,7 +38,13 @@ export function skillsDemoResponse(context: Parameters<FauxResponseFactory>[0]) 
   } else if (text.includes('[skills-use]')) {
     if (!results.length) return call('skill_load', { skill: 'agents:demo-verifier' })
   } else {
-    switch (results.length) {
+    const toolNames = new Set(getCurrentTools(normalizeContext(context).messages).map(tool => tool.name))
+    const missing = ['skill_save', 'skill_list', 'skill_validate'].filter(name => !toolNames.has(name))
+    if (missing.length > 0 && toolNames.has('tool_search') && !results.some(message => message.toolName === 'tool_search')) {
+      return call('tool_search', { query: missing.join(' '), limit: 8 })
+    }
+    const skillResults = results.filter(message => message.toolName !== 'tool_search')
+    switch (skillResults.length) {
       case 0: return call('skill_load', { skill: 'builtin:skill-creator' })
       case 1: return call('skill_save', { name: 'demo-verifier', content: DEMO_SKILL })
       case 2: return call('skill_list', {})

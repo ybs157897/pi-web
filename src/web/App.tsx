@@ -730,14 +730,14 @@ function AppShell({ settings, settingsError, onSettingsChange }: {
     })
   }, [mobile, selectedId])
 
-  /** 创建新会话：写标题，刷新列表并返回会话详情。 */
-  const createConversation = useCallback(async (title = t('新对话', 'New conversation')): Promise<ConversationDetail> => {
+  /** 创建新会话：未显式传入标题时保持服务端 auto 命名（首轮自动修订一次），刷新列表并返回会话详情。 */
+  const createConversation = useCallback(async (title?: string): Promise<ConversationDetail> => {
     blankIntent.current = false
     const model = selectedModel
     const preferences = settingsRef.current
     const workspaceId = newWorkspaceId ?? preferences.defaultWorkspaceId ?? workspaces[0]?.id
     const created = await api.createConversation({
-      title,
+      ...(title !== undefined && title.trim() !== '' ? { title } : {}),
       ...(model === undefined ? {} : { model: { provider: model.provider, modelId: model.modelId } }),
       thinkingLevel,
       ...(workspaceId === undefined ? {} : { workspaceId }),
@@ -905,8 +905,10 @@ function AppShell({ settings, settingsError, onSettingsChange }: {
     writeImages(activeScope, [])
     try {
       if (targetId === null) {
-        const title = text.trim().split(/\r?\n/u)[0]?.slice(0, 44) || t('文件对话', 'File conversation')
-        target = await createConversation(title)
+        // 有用户输入文本时省略 title，让服务端以 titleSource='auto' 落兜底标题并在首轮经 fastModel 修订一次；
+        // 纯附件/图片无文本时使用「文件对话」。
+        const fallbackTitle = text.trim() === '' ? t('文件对话', 'File conversation') : undefined
+        target = await createConversation(fallbackTitle)
         targetId = target.conversation.id
         setDraftState({ scope: targetId, text: '' })
         writeImages(targetId, [])

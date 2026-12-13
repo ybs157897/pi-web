@@ -159,6 +159,19 @@ class FakeRuntime implements Runtime {
     return ''
   }
 
+  async telemetryOverview(limit?: number): Promise<Protocol.TelemetryOverview> {
+    this.calls.push(`telemetryOverview:${limit ?? ''}`)
+    return {
+      totalRuns: 0, totalTokens: 0, totalCost: 0, avgCacheHitRatio: 0, avgLlmRounds: 0, avgScore: 100,
+      signalCounts: {}, topTools: [], topShellCommands: [], topToolSequences: [], hints: [], recentRuns: [], updatedAt: NOW,
+    }
+  }
+
+  async conversationScorecards(id: string): Promise<Protocol.RunScorecard[]> {
+    this.calls.push(`scorecards:${id}`)
+    return []
+  }
+
   async goal(id: string, input: GoalUpdateRequest): Promise<ConversationDetail> {
     this.calls.push(`goal:${id}:${input.action}`)
     return this.details.get(id) ?? makeDetail(id)
@@ -286,7 +299,7 @@ class FakeRuntime implements Runtime {
     theme: 'system', locale: 'zh', fontSize: 14, codeFontSize: 11, terminalFontSize: 13,
     textFontFamily: '', codeFontFamily: '', terminalFontFamily: '',
     transcriptView: 'detailed', collapseTiming: 'completion', performanceUsage: 'detailed', codingViews: true, busySendMode: 'followUp',
-    defaultThinkingLevel: 'off', defaultAccessMode: 'workspaceWrite', modelAllowlist: [], codemodeMode: 'on', memoryEnabled: false, chineseReasoning: false, showAnalysisConversations: false,
+    defaultThinkingLevel: 'off', defaultAccessMode: 'workspaceWrite', modelAllowlist: [], codemodeMode: 'on', toolLoading: 'compact', memoryEnabled: false, chineseReasoning: false, showAnalysisConversations: false,
   }
   settings() { return this.settingsValue }
   personalizationValue: Protocol.PersonalizationView = { content: '', filePath: '/tmp/pi-web-test/AGENTS.md', limitBytes: 100 * 1024 }
@@ -309,9 +322,10 @@ class FakeRuntime implements Runtime {
   capabilities(): { accessModes: Protocol.AccessMode[] } { return { accessModes: ['readOnly', 'workspaceWrite', 'fullAccess'] } }
   async updateSettings(input: Protocol.UpdateAppSettingsInput) {
     this.calls.push('settings:' + JSON.stringify(input))
-    const { defaultModel, defaultWorkspaceId, shortcuts, ...rest } = input
+    const { defaultModel, fastModel, defaultWorkspaceId, shortcuts, ...rest } = input
     this.settingsValue = { ...this.settingsValue, ...rest }
     if (defaultModel !== undefined) { if (defaultModel === null) delete this.settingsValue.defaultModel; else this.settingsValue.defaultModel = defaultModel }
+    if (fastModel !== undefined) { if (fastModel === null) delete this.settingsValue.fastModel; else this.settingsValue.fastModel = fastModel }
     if (defaultWorkspaceId !== undefined) { if (defaultWorkspaceId === null) delete this.settingsValue.defaultWorkspaceId; else this.settingsValue.defaultWorkspaceId = defaultWorkspaceId }
     if (shortcuts !== undefined) { if (shortcuts === null) delete this.settingsValue.shortcuts; else this.settingsValue.shortcuts = shortcuts }
     return this.settingsValue

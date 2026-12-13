@@ -42,6 +42,7 @@ function metadata(overrides: Partial<ConversationMetadata> = {}): ConversationMe
     // 每条 fixture 消息之后都算已读；未读用例显式覆盖该值。
     seenAt: 1_000,
     titleSource: 'user',
+    titleRevised: false,
     queueCreatedAt: {},
     requestReceipts: {},
     workspaceId: null,

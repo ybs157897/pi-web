@@ -128,6 +128,7 @@ export function toolRowTitle(name: string, t: Translate, running = false): strin
   if (mcp !== undefined) return mcp
   const id = name.toLocaleLowerCase()
   if (id === CODEMODE_TOOL_NAME) return t('代码', 'Code')
+  if (id === 'tool_search') return running ? t('正在加载工具', 'Loading tools') : t('按需加载工具', 'Load tools')
   // 列目录不是文本搜索；按工具实际执行的操作命名（有意偏离 ZCode 的「已列出」）。
   if (id === 'list_files') return t('搜索列表', 'List files')
   // pi-web 把 ZCode 的单个 Skill 工具拆成四个；每行各自命名自己的操作。
@@ -138,6 +139,16 @@ export function toolRowTitle(name: string, t: Translate, running = false): strin
   if (id === 'task_stop') return t('停止任务', 'Stop task')
   // 无头 Chrome 工具：按操作命名，行标题不回退到原始 JSON。
   if (id === 'browser') return t('浏览器', 'Browser')
+  // 定时任务 / 钩子 / 缺陷分析工具：提供专属中文行标题，避免落入通用「工具调用」。
+  if (id === 'schedule_create') return t('新建定时任务', 'Create schedule')
+  if (id === 'schedule_edit') return t('编辑定时任务', 'Edit schedule')
+  if (id === 'schedule_list') return t('定时任务列表', 'List schedules')
+  if (id === 'schedule_view') return t('查看定时任务', 'View schedule')
+  if (id === 'manage_hooks') return t('管理钩子', 'Manage hooks')
+  if (id === 'wetrack_analysis_save') return t('保存缺陷分析', 'Save defect analysis')
+  if (id === 'wetrack_analysis_get') return t('读取缺陷分析', 'Read defect analysis')
+  if (id === 'wetrack_analysis_detail') return t('查看缺陷详情', 'Defect detail')
+  if (id === 'wetrack_analysis_list') return t('待处理缺陷列表', 'Pending defects')
   // 团队家族：ZCode 没有对应物，但行标题不能回退成原始 JSON。
   if (id === 'spawn_teammate') return t('组建队友', 'Spawn teammate')
   if (id === 'wait_agent') return t('等待队友', 'Wait for teammate')
@@ -511,6 +522,20 @@ function summaryFor(
   if (normalizedName === CODEMODE_TOOL_NAME) {
     const script = typeof args.code === 'string' ? firstLine(args.code) : ''
     if (script !== '') return script
+  }
+  if (normalizedName === 'tool_search') {
+    const loaded = Array.isArray(record?.loaded)
+      ? record.loaded.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+      : undefined
+    if (loaded !== undefined) {
+      return loaded.length === 0
+        ? t('未匹配到可加载工具', 'No matching tools')
+        : t(`已加载 ${loaded.length} 个：${loaded.join(', ')}`, `Loaded ${loaded.length}: ${loaded.join(', ')}`)
+    }
+    const q = stringField(args, ['query'])
+    return q !== undefined && q.trim() !== ''
+      ? t(`检索 ${firstLine(q)}`, `Search ${firstLine(q)}`)
+      : t('检索按需工具', 'Search deferred tools')
   }
   const query = stringField(args, ['query', 'pattern', 'searchQuery'])
     ?? (record === undefined ? undefined : stringField(record, ['query', 'pattern']))

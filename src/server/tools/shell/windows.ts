@@ -194,7 +194,7 @@ function killProcessTree(child: ChildProcess | undefined): void {
 export function createWindowsPowerShellTool(): ToolRegistration {
   return defineTool({
     name: 'pwsh',
-    description: `执行 PowerShell 命令（优先 \`pwsh\`，回退到 Windows PowerShell），返回 stdout/stderr。每次调用都启动新进程；传入 \`workdir\`，不要用 \`Set-Location\`。参数中先提供 \`description\`，再提供 \`command\`。删除或移动前，确认解析后的绝对目标路径符合预期；不要操作未经核实的计算路径，并保护路径变量，避免未设置的值扩大操作范围。不要在前台运行开发服务器、监听模式或交互式程序；它们会占住调用直到超时。优先使用单次执行方式和非交互参数（例如 \`vitest run\`、\`tsc --noEmit\`、\`git commit -m\`）。内容检索用 grep 工具（原生 ripgrep），查找文件用 glob；不要用 \`Select-String\`、\`findstr /s\` 或递归 \`Get-ChildItem\` 搜索整个工作区。递归 \`Get-ChildItem ... | Select-String\` 会被拦截。命令默认等待 ${String(YIELD_TIME_MS / 1_000)} 秒（\`yieldTimeMs\` 可调整）；仍未结束时返回 \`sessionId\` 与已有输出，命令继续运行，用 \`shell_session\` 读取增量输出或写入 stdin。\`timeout\` 是总时限，到点终止进程。长输出仅保留末尾，完整输出保存到临时文件。`,
+    description: `执行 PowerShell 命令（优先 \`pwsh\`，回退到 Windows PowerShell），返回 stdout/stderr。每次调用都启动新进程；传入 \`workdir\`，不要用 \`Set-Location\`。测试或检查命令优先运行定向目标以减少无关输出。参数中先提供 \`description\`，再提供 \`command\`。删除或移动前，确认解析后的绝对目标路径符合预期；不要操作未经核实的计算路径，并保护路径变量，避免未设置的值扩大操作范围。不要在前台运行开发服务器、监听模式或交互式程序；它们会占住调用直到超时。优先使用单次执行方式和非交互参数（例如 \`vitest run\`、\`tsc --noEmit\`、\`git commit -m\`）。内容检索用 grep 工具（原生 ripgrep），查找文件用 glob；不要用 \`Select-String\`、\`findstr /s\` 或递归 \`Get-ChildItem\` 搜索整个工作区。递归 \`Get-ChildItem ... | Select-String\` 会被拦截。命令默认等待 ${String(YIELD_TIME_MS / 1_000)} 秒（\`yieldTimeMs\` 可调整）；仍未结束时返回 \`sessionId\` 与已有输出，命令继续运行，用 \`shell_session\` 读取增量输出或写入 stdin。\`timeout\` 是总时限，到点终止进程。长输出仅保留末尾，完整输出保存到临时文件。`,
     parameters: Type.Object({
       command: Type.String({ description: '要执行的 PowerShell 命令。' }),
       description: Type.Optional(Type.String({ description: '用主动表达简洁说明命令的作用，约 5–10 个词。' })),

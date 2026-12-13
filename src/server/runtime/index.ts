@@ -8,7 +8,8 @@ import type { Context } from '@earendil-works/chord/context'
 import { CodingTools } from '../tools/shell/tools.ts'
 import { createRegistry } from '@earendil-works/pi-durable'
 import { CODEMODE_TOOL_NAME } from '@earendil-works/pi-durable/codemode'
-import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search'
+import { TOOL_SEARCH_TOOL_NAME } from '@earendil-works/pi-durable/tool-search'
+import { createRuntimeToolSearchExtension } from '../conversation/tool-search-policy.ts'
 import { CodemodeSandbox } from '@earendil-works/pi-codemode'
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 import type { Usage } from '@earendil-works/pi-ai'
@@ -51,10 +52,13 @@ import { createRuntimeCodemodeExtension } from '../codemode-policy.ts'
 import { BrowserTools } from '../tools/browser.ts'
 import { ResearchTools } from '../tools/research.ts'
 import { COMPACTION_POLICY, createCompactionExtension } from '../conversation/compaction.ts'
+import { createDriftAnchorExtension } from '../conversation/drift-anchor.ts'
+import { createLongTaskGuardExtension } from '../conversation/long-task-guard.ts'
 import {
   TRAJECTORY_CAPTURE_DIR, TRAJECTORY_EXTENSION_NAME, assembleTrajectory, createHookCapture, createTrajectoryExtension, drainTrajectoryCapture,
   wrapModelsWithTrajectory,
 } from '../conversation/trajectory.ts'
+import { RUN_AUDIT_DRAIN_MS, createRunAudit } from '../conversation/run-audit.ts'
 import { MEMORY_EXTRACTION_DRAIN_MS, createMemoryExtraction } from '../memory/extraction.ts'
 import { createMemoryExtension } from '../memory/policy.ts'
 import { ensureMemoryDirectory, resolveMemoryRoot } from '../memory/store.ts'
@@ -79,7 +83,7 @@ import { createCore } from './core.ts'
 import { createInteractionReplies } from './interactions.ts'
 import { createSubagentSettlement } from './subagent-settle.ts'
 
-import { CODEMODE_EXTENSION_NAME, CONVERSATION_KIND, CTX, DEFAULT_TITLE, META, accumulateUsage, ensureRuntimePolicy, parseConversationId } from './helpers.ts'
+import { CODEMODE_EXTENSION_NAME, CONVERSATION_KIND, CTX, DEFAULT_TITLE, DEFERRED_BUILTIN_TOOLS, META, accumulateUsage, deferExtensionTools, ensureRuntimePolicy, parseConversationId } from './helpers.ts'
 
 /**
  * 功能：装配整个运行时——数据目录、模型运行时、工具注册表、各 feature 服务、
@@ -183,7 +187,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     assertOpen, requireConversation, ensureMetadata, withMetadata, markConversationSeen,
     detailFromView, currentDetail, selectedWorkspace, modelAllowlist,
     assertModelAllowed, firstAvailableAllowedModel, assertConversationModelAllowed,
-    buildAgentChange, syncIdleAgents,
+    resolveFastModel, buildAgentChange, syncIdleAgents,
   } = core
   teamService = createTeam({
     appState,
@@ -209,7 +213,15 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   const registry = createRegistry()
   // 工作政策扩展：chineseReasoning 闭包每请求读设置快照，开关切换在下一请求生效、无需重建 agent。
   registry.install(createWorkPolicyExtension({ dataDir, chineseReasoning: () => appState.snapshot().settings.chineseReasoning }))
-  registry.install(createCompactionExtension({ harness: () => harness }))
+  // 长任务熔断守卫：装在压缩扩展之前，仅观测压缩次数并在工具死循环/轮次失控时熔断止损。
+  registry.install(createLongTaskGuardExtension({ harness: () => harness }))
+  registry.install(createCompactionExtension({
+    harness: () => harness,
+    summaryModel: resolveFastModel,
+    supportedThinkingLevels: (provider, modelId) => modelRuntime.supportedThinkingLevels(provider, modelId),
+  }))
+  // 1M 抗偏移锚定：装在压缩之后、轨迹之前，高上下文或压缩后在尾部注入不可变人类红线与纠偏。
+  registry.install(createDriftAnchorExtension({ harness: () => harness }))
   // 装在压缩扩展之后，使捕获的请求反映裁剪后的确切形状。
   registry.install(createTrajectoryExtension({
     dir: join(dataDir, TRAJECTORY_CAPTURE_DIR),
@@ -217,18 +229,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     fullRequest: process.env.PI_WEB_TRAJECTORY_FULL_REQUEST === '1',
     harness: () => harness,
   }))
-  // 装在执行策略之前：其 section 落入计划模式过滤、其 write/edit 包装位于计划守卫之内。
-  registry.install(createMemoryExtension({
-    dataDir,
-    memoryEnabled: () => appState.snapshot().settings.memoryEnabled,
-  }))
   registry.install(CodingTools)
   registry.install(ResearchTools)
-  registry.install(BrowserTools)
+  registry.install(deferExtensionTools(BrowserTools, DEFERRED_BUILTIN_TOOLS))
   registry.install(TodoTools)
   // 任务存储是宿主级的，因此工具惰性解析 feature：它在下方、装完这些工具安装期
   // 不需要的服务之后才创建。
-  registry.install(createScheduleExtension({
+  registry.install(deferExtensionTools(createScheduleExtension({
     automations: {
       list: () => automationsFeature().list(),
       create: input => automationsFeature().create(input),
@@ -236,14 +243,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       remove: id => automationsFeature().remove(id),
       run: id => automationsFeature().run(id),
     },
-  }))
+  }), DEFERRED_BUILTIN_TOOLS))
   // 分析记录比写出它们的会话更长寿：问题页在无关联会话时也能读回，因此存储放在应用数据目录。
-  registry.install(createWetrackAnalysisExtension({
+  registry.install(deferExtensionTools(createWetrackAnalysisExtension({
     dataDir,
     readDefect: async defectNumber => (await wetrackDefect(defectNumber)).defect,
     readDefects: async () => wetrackDefects(),
-  }))
-  registry.install(createGoalExtension({
+  }), DEFERRED_BUILTIN_TOOLS))
+  registry.install(deferExtensionTools(createGoalExtension({
     canCreate: async (id, context) => {
       const record = await harness.commit(tx => tx.conversation(id), context)
       return record !== undefined && record.owner === undefined
@@ -254,19 +261,23 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       const agent = await conversation.agent(context)
       const direct = new Set(agent.tools.map(tool => tool.name))
       const callable = new Set(agent.callable.map(tool => tool.name))
-      return ['get_goal', 'update_goal'].every(name => direct.has(name) || direct.has(CODEMODE_TOOL_NAME) && callable.has(name))
+      const deferred = new Set(agent.deferred.map(tool => tool.name))
+      return ['get_goal', 'update_goal'].every(name =>
+        direct.has(name)
+        || (direct.has(CODEMODE_TOOL_NAME) && callable.has(name))
+        || (direct.has(TOOL_SEARCH_TOOL_NAME) && deferred.has(name)))
     },
-  }))
+  }), DEFERRED_BUILTIN_TOOLS))
   registry.install(InteractionTools)
   registry.install(createPlanExtension({ readAccessMode: async (tx, conversationId) => (await tx.doc(META, conversationId)).accessMode }))
-  registry.install(createSkillTools({
+  registry.install(deferExtensionTools(createSkillTools({
     store: skillStore,
     canWrite: async (conversationId, context) => {
       const metadata = await harness.snapshot(META, conversationId, context)
       const plan = await harness.snapshot(Plans, conversationId, context)
       return metadata !== undefined && (metadata.accessMode === 'fullAccess' || metadata.accessMode === 'workspaceWrite') && plan?.active !== true
     },
-  }))
+  }), DEFERRED_BUILTIN_TOOLS))
   // hooks 扩展常驻：配置在每次触发时热读，创建即生效（无需 reconfigure）；
   // 运行记录走 trajectory 同一 JSONL 通道。manage_hooks 的写授权门与 skill 同款。
   registry.install(createHooksExtension({
@@ -274,7 +285,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     resolveWorkspace: resolveHooksWorkspace,
     capture: createHookCapture(join(dataDir, TRAJECTORY_CAPTURE_DIR)),
   }))
-  registry.install(createManageHooksTool({
+  registry.install(deferExtensionTools(createManageHooksTool({
     store: hooksStore,
     resolveWorkspace: resolveHooksWorkspace,
     canWrite: async (conversationId, context) => {
@@ -282,7 +293,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       const plan = await harness.snapshot(Plans, conversationId, context)
       return metadata !== undefined && (metadata.accessMode === 'fullAccess' || metadata.accessMode === 'workspaceWrite') && plan?.active !== true
     },
-  }))
+  }), DEFERRED_BUILTIN_TOOLS))
   /** 委派模型选择在这里校验：目录、白名单与等级支持都在此汇聚。 */
   const resolveChildModel = createChildModelResolver({
     models: modelRuntime.models,
@@ -312,21 +323,28 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   registry.install(createSubagentTools({
     prepareChild: teamService.prepareChild,
     resolveChildModel,
+    defaultExploreModel: resolveFastModel,
     availableChildModels,
     settleWhenAnswered: subagentSettlement.settleWhenAnswered,
   }))
-  registry.install(createTeamTools({
+  registry.install(deferExtensionTools(createTeamTools({
     prepareChild: teamService.prepareChild,
     conversationInfo: teamService.conversationInfo,
     watchMembers: teamService.watchMembers,
     memberSession: teamService.memberSession,
     resolveChildModel,
+  }), DEFERRED_BUILTIN_TOOLS))
+  // Cache-First：把可能每轮变化的 memory 与 plugin-reference section 放在全部静态工具之后、
+  // execution-policy 之前（仍受 plan 过滤，write/edit 包装仍在 plan 守卫之内）。
+  registry.install(createMemoryExtension({
+    dataDir,
+    memoryEnabled: () => appState.snapshot().settings.memoryEnabled,
   }))
   // 无工具：仅从实时插件投影追加每请求提醒。
   registry.install(createPluginReferenceExtension({
     capabilities: () => pluginReferenceCapabilities(pluginStore.overview()),
   }))
-  /** Pi 的延迟工具加载器；MCP 工具集变化时重新安装。 */
+  /** Pi 的延迟工具加载器；MCP 或内置延迟工具存在时自动安装。 */
   const TOOL_SEARCH_EXTENSION_NAME = 'tool-search'
   /**
    * 功能：让 MCP 呈现（code mode 命名空间、`mcp` 工具、`tool_search`）与执行策略
@@ -334,7 +352,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
    * @returns 无返回
    * 内部逻辑：先卸载旧的四件（codemode、MCP、tool-search、执行策略）再按序重装；
    * 执行策略必须保持最后——它捕获已安装工具快照，因此每次变化都在 MCP 组之后
-   * 重装它。存在 deferred 工具时才安装 tool-search 加载器。
+   * 重装它。任意已安装扩展存在 deferred 工具时即安装 tool-search 加载器。
    */
   const refreshMcpExtensions = (): void => {
     const current = registry.snapshot()
@@ -350,10 +368,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     registry.install(createRuntimeCodemodeExtension({ sandbox: codemodeSandbox, namespaces: mcp.namespaces() }))
     const mcpExtension = mcp.extension()
     if (mcpExtension !== undefined) registry.install(mcpExtension)
-    // `tool_search` 把延迟的 MCP 工具装进模型的下一次请求。codemode 或 deferred
-    // 暴露下的工具都注册为 deferred（脚本可直接调用）；存在这类工具时才装加载器。
-    if (mcpExtension?.tools?.some(tool => tool.deferred === true) === true) {
-      registry.install(createToolSearchExtension())
+    // 任意已安装扩展（内置低频工具或 MCP）存在 deferred 工具时均启用生产级 tool_search。
+    const hasDeferredTool = registry.snapshot().installed().some(ext => ext.tools?.some(tool => tool.deferred === true) === true)
+    if (hasDeferredTool) {
+      registry.install(createRuntimeToolSearchExtension())
     }
     registry.install(createExecutionPolicyExtension(registry.snapshot().installed()))
   }
@@ -395,7 +413,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     // 每条 Provider 流的最终消息都会被打上 `ttftMs`。
     models: wrapModelsWithTrajectory(modelRuntime.models),
     registry,
-    settings: { compaction: COMPACTION_POLICY },
+    settings: {
+      compaction: COMPACTION_POLICY,
+      // 长任务抗上游 429/5xx 瞬断重试：比默认 3 次更稳健，最多退避至 60s。
+      retry: { enabled: true, maxRetries: 6, baseDelayMs: 2_000, maxAgentDelayMs: 60_000 },
+    },
     /** 按会话解析执行环境：工作区路径、访问模式、记忆根与额外可写目录。 */
     env: async (target) => {
       const metadata = await harness.snapshot(META, target.conversationId, CTX)
@@ -424,6 +446,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       metadata.archived = false
       metadata.pinned = false
       metadata.titleSource = 'auto'
+      metadata.titleRevised = false
       metadata.queueCreatedAt = {}
       metadata.requestReceipts = {}
       metadata.title = DEFAULT_TITLE
@@ -456,6 +479,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     dataDir,
     memoryEnabled: () => appState.snapshot().settings.memoryEnabled,
     defaultModel: () => modelRuntime.defaultModel,
+    fastModel: resolveFastModel,
     accessMode: async (conversationId) => (await harness.snapshot(META, conversationId, CTX))?.accessMode,
     thinkingLevels: (provider, modelId) => modelRuntime.supportedThinkingLevels(provider, modelId),
     recordUsage: async (conversationId, model, usage) => {
@@ -468,11 +492,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }, CTX)
     },
   })
+  const runAudit = createRunAudit({ dataDir, harness: () => harness })
   /** 会话 feature：创建、配置、提交、停止、计划、分叉、重试与实时订阅。 */
   const conversationsService = createConversations({
-    appState, harness: () => harness, modelRuntime, workspaceFiles, memoryExtraction, assertOpen, requireConversation,
+    appState, harness: () => harness, modelRuntime, workspaceFiles, memoryExtraction, runAudit, assertOpen, requireConversation,
     ensureMetadata, withMetadata, markConversationSeen, detailFromView, currentDetail,
-    selectedWorkspace, assertModelAllowed, assertConversationModelAllowed, buildAgentChange,
+    selectedWorkspace, assertModelAllowed, assertConversationModelAllowed, resolveFastModel, buildAgentChange,
     defaultWorkspace,
   })
 
@@ -497,6 +522,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     appState, modelRuntime, workspaceFiles, list: conversationsService.list, withMetadata, parseConversationId,
     assertNoAutomationReferences: (...args) => automationsFeature().assertNoAutomationReferences(...args),
     conversationModel: async (value: string) => (await requireConversation(value)).agent(CTX).then(agent => agent.model),
+    fastModel: resolveFastModel,
   })
 
   let automationsService: ReturnType<typeof createAutomations> | undefined
@@ -631,8 +657,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   await automationsFeature().recover()
   await teamService.reconcileRosters()
   // 在 resume 之前：因崩溃丢失的后台委派现在结算，调度器恢复后注入的消息
-  // 会开启父会话的 follow-up 运行。
+  // 会开启父会话的 follow-up 运行；同时为崩溃前在途的提交重新挂接 0-Token 审计监听。
   await subagentSettlement.reconcileBackgroundDelegations()
+  await runAudit.reconcilePendingSubmissions()
   harness.resume()
   // 升级会把 code mode 加入既有注册表，而 agent 选择是按会话存储的：
   // 先把空闲会话对齐到当前呈现再开始服务。
@@ -681,6 +708,16 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         captureDir: join(dataDir, TRAJECTORY_CAPTURE_DIR),
         conversationId: String(conversation.id),
       })
+    },
+    /** 读取跨会话 0-Token 轨迹评分卡汇总与高频行为统计。 */
+    telemetryOverview: (limit) => {
+      assertOpen()
+      return runAudit.overview(limit)
+    },
+    /** 读取指定会话历次 Run 的 0-Token 评分卡列表。 */
+    conversationScorecards: async (value) => {
+      const conversation = await requireConversation(value)
+      return runAudit.conversationScorecards(String(conversation.id))
     },
     /** 创建/更新会话目标。 */
     goal: (value, input) => conversationsService.goal(value, input),
@@ -865,6 +902,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         runtimeClosed = true
         automationsService?.close()
         memoryExtraction.shutdown()
+        runAudit.shutdown()
         disposeShellSessions()
         unsubscribeModels()
         modelListeners.clear()
@@ -875,6 +913,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           } finally {
             try {
               await memoryExtraction.drain(MEMORY_EXTRACTION_DRAIN_MS)
+              await runAudit.drain(RUN_AUDIT_DRAIN_MS)
               await subagentSettlement.drain()
               // 捕获写入是即发即忘的追加；关闭前 drain，防止测试的临时目录删除
               // 与仍在排队的轨迹行竞争。

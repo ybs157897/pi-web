@@ -4,53 +4,617 @@
 
 本目录穷举 pi-web 的内置工具面。每个变体的工具集合都不是手抄源码，而是来自真实 runtime 的模型请求：生成脚本以 demo 模式启动 runtime（与 `tests/prompt-snapshot.test.ts` 同一条生产线），向每个变体发送一条探测消息，捕获到达 provider 的请求并读取其中的工具清单。MCP 动态工具与插件提供的工具不在本目录内。
 
-变体含义：`default` 为默认会话（code mode on，全量工具）；`plan` 为计划模式会话；`readonly` 为只读会话；`subagent-general` / `subagent-explore` 为 `subagent` 委派出的子智能体（general / explore profile）。总表按 default 变体的注册序排列，✓ 表示该变体的请求里出现了这个工具，— 表示被该变体的工具过滤排除。
+变体含义：`default` 为默认会话（code mode on + compact 精简按需加载，仅直连核心工具与 `tool_search`）；`full` 为全量直连会话（含全部内置工具）；`plan` 为计划模式会话；`readonly` 为只读会话；`subagent-general` / `subagent-explore` 为 `subagent` 委派出的子智能体（general / explore profile）。总表按 default 变体注册序排列，✓ 表示该变体的首轮请求直连提供该工具，— 表示按需延迟加载（可经 `tool_search` 或 `codemode` 调用）或被权限过滤排除。
 
 ## 总表
 
-| 工具 | 来源 | default | plan | readonly | subagent-general | subagent-explore |
-| --- | --- | --- | --- | --- | --- | --- |
-| manage_hooks | [src/server/hooks/tool.ts](../src/server/hooks/tool.ts) | ✓ | — | — | ✓ | — |
-| read | [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts) | ✓ | ✓ | ✓ | ✓ | ✓ |
-| write | [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts) | ✓ | — | — | ✓ | — |
-| edit | [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts) | ✓ | — | — | ✓ | — |
-| bash | [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts) | ✓ | — | — | ✓ | — |
-| shell_session | [src/server/tools/shell/session.ts](../src/server/tools/shell/session.ts) | ✓ | — | — | ✓ | — |
-| list_files | [src/server/tools/research.ts](../src/server/tools/research.ts) | ✓ | ✓ | ✓ | ✓ | ✓ |
-| search_files | [src/server/tools/research.ts](../src/server/tools/research.ts) | ✓ | ✓ | ✓ | ✓ | ✓ |
-| glob | [src/server/tools/research.ts](../src/server/tools/research.ts) | ✓ | ✓ | ✓ | ✓ | ✓ |
-| grep | [src/server/tools/research.ts](../src/server/tools/research.ts) | ✓ | ✓ | ✓ | ✓ | ✓ |
-| browser | [src/server/tools/browser.ts](../src/server/tools/browser.ts) | ✓ | — | — | ✓ | — |
-| todo_write | [src/server/tools/todo.ts](../src/server/tools/todo.ts) | ✓ | — | ✓ | ✓ | — |
-| schedule_create | [src/server/tools/schedule.ts](../src/server/tools/schedule.ts) | ✓ | — | — | — | — |
-| schedule_edit | [src/server/tools/schedule.ts](../src/server/tools/schedule.ts) | ✓ | — | — | — | — |
-| schedule_list | [src/server/tools/schedule.ts](../src/server/tools/schedule.ts) | ✓ | — | — | — | — |
-| schedule_view | [src/server/tools/schedule.ts](../src/server/tools/schedule.ts) | ✓ | — | — | — | — |
-| wetrack_analysis_save | [src/server/tools/wetrack-analysis.ts](../src/server/tools/wetrack-analysis.ts) | ✓ | — | ✓ | ✓ | — |
-| wetrack_analysis_get | [src/server/tools/wetrack-analysis.ts](../src/server/tools/wetrack-analysis.ts) | ✓ | — | ✓ | ✓ | — |
-| wetrack_analysis_detail | [src/server/tools/wetrack-analysis.ts](../src/server/tools/wetrack-analysis.ts) | ✓ | — | ✓ | ✓ | — |
-| wetrack_analysis_list | [src/server/tools/wetrack-analysis.ts](../src/server/tools/wetrack-analysis.ts) | ✓ | — | ✓ | ✓ | — |
-| get_goal | [src/server/tools/goal.ts](../src/server/tools/goal.ts) | ✓ | ✓ | ✓ | — | — |
-| create_goal | [src/server/tools/goal.ts](../src/server/tools/goal.ts) | ✓ | — | ✓ | — | — |
-| update_goal | [src/server/tools/goal.ts](../src/server/tools/goal.ts) | ✓ | — | ✓ | — | — |
-| ask_user_question | [src/server/tools/interaction.ts](../src/server/tools/interaction.ts) | ✓ | ✓ | ✓ | — | — |
-| enter_plan_mode | [src/server/tools/plan.ts](../src/server/tools/plan.ts) | ✓ | — | — | — | — |
-| exit_plan_mode | [src/server/tools/plan.ts](../src/server/tools/plan.ts) | ✓ | ✓ | ✓ | — | — |
-| skill_list | [src/server/tools/skill.ts](../src/server/tools/skill.ts) | ✓ | ✓ | ✓ | ✓ | — |
-| skill_load | [src/server/tools/skill.ts](../src/server/tools/skill.ts) | ✓ | ✓ | ✓ | ✓ | — |
-| skill_save | [src/server/tools/skill.ts](../src/server/tools/skill.ts) | ✓ | — | — | ✓ | — |
-| skill_validate | [src/server/tools/skill.ts](../src/server/tools/skill.ts) | ✓ | ✓ | ✓ | ✓ | — |
-| subagent | [src/server/tools/subagent.ts](../src/server/tools/subagent.ts) | ✓ | ✓ | ✓ | — | — |
-| spawn_teammate | [src/server/tools/team.ts](../src/server/tools/team.ts) | ✓ | ✓ | ✓ | — | — |
-| send_message | [src/server/tools/team.ts](../src/server/tools/team.ts) | ✓ | — | ✓ | — | — |
-| list_agents | [src/server/tools/team.ts](../src/server/tools/team.ts) | ✓ | ✓ | ✓ | — | — |
-| wait_agent | [src/server/tools/team.ts](../src/server/tools/team.ts) | ✓ | ✓ | ✓ | — | — |
-| interrupt_agent | [src/server/tools/team.ts](../src/server/tools/team.ts) | ✓ | ✓ | ✓ | — | — |
-| team_task_create | [src/server/tools/team.ts](../src/server/tools/team.ts) | ✓ | — | ✓ | — | — |
-| team_task_list | [src/server/tools/team.ts](../src/server/tools/team.ts) | ✓ | ✓ | ✓ | — | — |
-| team_task_get | [src/server/tools/team.ts](../src/server/tools/team.ts) | ✓ | ✓ | ✓ | — | — |
-| team_task_update | [src/server/tools/team.ts](../src/server/tools/team.ts) | ✓ | — | ✓ | — | — |
-| codemode | [src/server/codemode-policy.ts](../src/server/codemode-policy.ts) | ✓ | ✓ | ✓ | ✓ | — |
+| 工具 | 来源 | default | full | plan | readonly | subagent-general | subagent-explore |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| read | [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| write | [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts) | ✓ | ✓ | — | — | ✓ | — |
+| edit | [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts) | ✓ | ✓ | — | — | ✓ | — |
+| bash | [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts) | ✓ | ✓ | — | — | ✓ | — |
+| shell_session | [src/server/tools/shell/session.ts](../src/server/tools/shell/session.ts) | ✓ | ✓ | — | — | ✓ | — |
+| list_files | [src/server/tools/research.ts](../src/server/tools/research.ts) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| search_files | [src/server/tools/research.ts](../src/server/tools/research.ts) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| glob | [src/server/tools/research.ts](../src/server/tools/research.ts) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| grep | [src/server/tools/research.ts](../src/server/tools/research.ts) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| todo_write | [src/server/tools/todo.ts](../src/server/tools/todo.ts) | ✓ | ✓ | — | ✓ | ✓ | — |
+| ask_user_question | [src/server/tools/interaction.ts](../src/server/tools/interaction.ts) | ✓ | ✓ | ✓ | ✓ | — | — |
+| enter_plan_mode | [src/server/tools/plan.ts](../src/server/tools/plan.ts) | ✓ | ✓ | — | — | — | — |
+| exit_plan_mode | [src/server/tools/plan.ts](../src/server/tools/plan.ts) | ✓ | ✓ | ✓ | ✓ | — | — |
+| skill_load | [src/server/tools/skill.ts](../src/server/tools/skill.ts) | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| subagent | [src/server/tools/subagent.ts](../src/server/tools/subagent.ts) | ✓ | ✓ | ✓ | ✓ | — | — |
+| codemode | [src/server/codemode-policy.ts](../src/server/codemode-policy.ts) | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| tool_search | [src/server/conversation/tool-search-policy.ts](../src/server/conversation/tool-search-policy.ts) | ✓ | — | ✓ | ✓ | ✓ | — |
+| manage_hooks | [src/server/hooks/tool.ts](../src/server/hooks/tool.ts) | — | ✓ | — | — | — | — |
+| browser | [src/server/tools/browser.ts](../src/server/tools/browser.ts) | — | ✓ | — | — | — | — |
+| schedule_create | [src/server/tools/schedule.ts](../src/server/tools/schedule.ts) | — | ✓ | — | — | — | — |
+| schedule_edit | [src/server/tools/schedule.ts](../src/server/tools/schedule.ts) | — | ✓ | — | — | — | — |
+| schedule_list | [src/server/tools/schedule.ts](../src/server/tools/schedule.ts) | — | ✓ | — | — | — | — |
+| schedule_view | [src/server/tools/schedule.ts](../src/server/tools/schedule.ts) | — | ✓ | — | — | — | — |
+| wetrack_analysis_save | [src/server/tools/wetrack-analysis.ts](../src/server/tools/wetrack-analysis.ts) | — | ✓ | — | — | — | — |
+| wetrack_analysis_get | [src/server/tools/wetrack-analysis.ts](../src/server/tools/wetrack-analysis.ts) | — | ✓ | — | — | — | — |
+| wetrack_analysis_detail | [src/server/tools/wetrack-analysis.ts](../src/server/tools/wetrack-analysis.ts) | — | ✓ | — | — | — | — |
+| wetrack_analysis_list | [src/server/tools/wetrack-analysis.ts](../src/server/tools/wetrack-analysis.ts) | — | ✓ | — | — | — | — |
+| get_goal | [src/server/tools/goal.ts](../src/server/tools/goal.ts) | — | ✓ | — | — | — | — |
+| create_goal | [src/server/tools/goal.ts](../src/server/tools/goal.ts) | — | ✓ | — | — | — | — |
+| update_goal | [src/server/tools/goal.ts](../src/server/tools/goal.ts) | — | ✓ | — | — | — | — |
+| skill_list | [src/server/tools/skill.ts](../src/server/tools/skill.ts) | — | ✓ | — | — | — | — |
+| skill_save | [src/server/tools/skill.ts](../src/server/tools/skill.ts) | — | ✓ | — | — | — | — |
+| skill_validate | [src/server/tools/skill.ts](../src/server/tools/skill.ts) | — | ✓ | — | — | — | — |
+| spawn_teammate | [src/server/tools/team.ts](../src/server/tools/team.ts) | — | ✓ | — | — | — | — |
+| send_message | [src/server/tools/team.ts](../src/server/tools/team.ts) | — | ✓ | — | — | — | — |
+| list_agents | [src/server/tools/team.ts](../src/server/tools/team.ts) | — | ✓ | — | — | — | — |
+| wait_agent | [src/server/tools/team.ts](../src/server/tools/team.ts) | — | ✓ | — | — | — | — |
+| interrupt_agent | [src/server/tools/team.ts](../src/server/tools/team.ts) | — | ✓ | — | — | — | — |
+| team_task_create | [src/server/tools/team.ts](../src/server/tools/team.ts) | — | ✓ | — | — | — | — |
+| team_task_list | [src/server/tools/team.ts](../src/server/tools/team.ts) | — | ✓ | — | — | — | — |
+| team_task_get | [src/server/tools/team.ts](../src/server/tools/team.ts) | — | ✓ | — | — | — | — |
+| team_task_update | [src/server/tools/team.ts](../src/server/tools/team.ts) | — | ✓ | — | — | — | — |
+
+## tool read
+
+Read the contents of a file. Supports text files and images (jpg, png, gif, webp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "path"
+  ],
+  "properties": {
+    "path": {
+      "type": "string",
+      "description": "Path to the file to read (relative or absolute)"
+    },
+    "offset": {
+      "type": "number",
+      "description": "Line number to start reading from (1-indexed)"
+    },
+    "limit": {
+      "type": "number",
+      "description": "Maximum number of lines to read"
+    }
+  }
+}
+```
+
+Source: [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts)
+
+## tool write
+
+Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "path",
+    "content"
+  ],
+  "properties": {
+    "path": {
+      "type": "string",
+      "description": "Path to the file to write (relative or absolute)"
+    },
+    "content": {
+      "type": "string",
+      "description": "Content to write to the file"
+    }
+  }
+}
+```
+
+Source: [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts)
+
+## tool edit
+
+Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "path",
+    "edits"
+  ],
+  "properties": {
+    "path": {
+      "type": "string",
+      "description": "Path to the file to edit (relative or absolute)"
+    },
+    "edits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "oldText",
+          "newText"
+        ],
+        "properties": {
+          "oldText": {
+            "type": "string",
+            "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+          },
+          "newText": {
+            "type": "string",
+            "description": "Replacement text for this targeted edit."
+          }
+        }
+      },
+      "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+    }
+  }
+}
+```
+
+Source: [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts)
+
+## tool bash
+
+执行 bash 命令，返回 stdout/stderr。优先使用专用工具：内容检索用 grep，查找文件用 glob，已知路径读取用 read，定点编辑用 edit。不要用 `grep -r`、`rg`、`find` 或递归 `ls` 搜索整个工作区。测试或检查命令优先运行定向目标以减少无关输出。每次调用都启动新的 shell；传入 `workdir`，不要用 `cd`。参数中先提供 `description`，再提供 `command`。删除或移动前，确认解析后的绝对目标路径符合预期；不要操作未经核实的计算路径，并保护路径变量，避免未设置的值扩大操作范围。不要在前台运行开发服务器、监听模式或交互式程序；它们会占住调用直到超时。优先使用单次执行方式和非交互参数（例如 `vitest run`、`tsc --noEmit`、`git commit -m`）。 命令默认等待 10 秒（`yieldTimeMs` 可调整）；仍未结束时返回 `sessionId` 与已有输出，命令继续运行，用 `shell_session` 读取增量输出或写入 stdin。`timeout` 是总时限，到点终止进程。 长输出仅保留末尾，完整输出保存到临时文件。继续前先检查退出码。
+
+```json
+{
+  "type": "object",
+  "required": [
+    "command"
+  ],
+  "properties": {
+    "command": {
+      "type": "string",
+      "description": "要执行的 Bash 命令。"
+    },
+    "description": {
+      "type": "string",
+      "description": "用主动表达简洁说明命令的作用，约 5–10 个词。"
+    },
+    "workdir": {
+      "type": "string",
+      "description": "命令的工作目录，默认使用会话工作区；相对路径以工作区为基准解析。"
+    },
+    "timeout": {
+      "type": "number",
+      "description": "超时秒数（默认 300），命令的总时限，到点终止进程。长时间构建或测试套件可传更大的值。"
+    },
+    "yieldTimeMs": {
+      "type": "number",
+      "description": "前台等待毫秒数（默认 10000，范围 250–30000）。到点仍未结束会返回 `sessionId` 并转入会话轮询。"
+    }
+  }
+}
+```
+
+Source: [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts)
+
+## tool shell_session
+
+续读或续写一个仍在运行的命令会话（`sessionId` 来自 bash/pwsh 的 `status: "running"` 结果）。省略 `stdin` 即纯轮询，返回自上次调用以来的增量输出与运行状态；进程已结束的轮次带最终退出码，之后会话即回收。`sessionId` 无效说明会话已不存在，读结果里的 `fullOutputPath` 可获取完整输出。
+
+```json
+{
+  "type": "object",
+  "required": [
+    "sessionId"
+  ],
+  "properties": {
+    "sessionId": {
+      "type": "string",
+      "description": "要续读的会话 id（来自 bash/pwsh 的 running 结果）。"
+    },
+    "stdin": {
+      "type": "string",
+      "description": "写入进程 stdin 的文本；省略即纯轮询。"
+    },
+    "yieldTimeMs": {
+      "type": "number",
+      "description": "本轮等待毫秒数（默认 10 秒）；进程提前结束立即返回。"
+    }
+  }
+}
+```
+
+Source: [src/server/tools/shell/session.ts](../src/server/tools/shell/session.ts)
+
+## tool list_files
+
+列出当前工作区中的文件和目录相对路径。已知文件路径时直接用 read，仅在未知目录结构时列目录。path 默认 "."；recursive 默认 false；maxEntries 为 1 到 100 的整数（默认 100）。排除隐藏路径、node_modules、常见敏感文件及符号链接。只读，不调用 shell。
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "recursive": {
+      "type": "boolean"
+    },
+    "maxEntries": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    }
+  }
+}
+```
+
+Source: [src/server/tools/research.ts](../src/server/tools/research.ts)
+
+## tool search_files
+
+在工作区文本文件中搜索长度为 1 到 200 字符的单行字面量短语，默认忽略大小写。返回相对路径、从 1 开始的行号和片段。path 默认 "."；recursive 默认 true；maxResults 为 1 到 50 的整数（默认 50）。跳过隐藏路径、常见敏感文件、二进制或过大文件及符号链接。只读，不使用 shell。
+
+```json
+{
+  "type": "object",
+  "required": [
+    "query"
+  ],
+  "properties": {
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "path": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "recursive": {
+      "type": "boolean"
+    },
+    "caseSensitive": {
+      "type": "boolean"
+    },
+    "maxResults": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+    }
+  }
+}
+```
+
+Source: [src/server/tools/research.ts](../src/server/tools/research.ts)
+
+## tool glob
+
+查找路径匹配 glob 模式的文件。模式不含 "/" 时匹配任意深度的文件名；"**" 匹配任意深度。包含隐藏路径；排除 VCS 元数据、node_modules、dist、.data、常见敏感文件及符号链接。按修改时间从新到旧返回最多 100 个路径。只读，不使用 shell。优先使用本工具，不用 find 或 ls -R。
+
+```json
+{
+  "type": "object",
+  "required": [
+    "pattern"
+  ],
+  "properties": {
+    "pattern": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "path": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "maxResults": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    }
+  }
+}
+```
+
+Source: [src/server/tools/research.ts](../src/server/tools/research.ts)
+
+## tool grep
+
+使用正则表达式搜索工作区文本文件（原生 ripgrep，可回退到 JavaScript；默认忽略大小写）。用于查找未知内容或文件位置；已知文件路径时直接用 read。不要通过 shell 运行 `grep` 或 `rg`，它们会绕过工作区策略、输出限制和敏感文件过滤。原生引擎使用 ripgrep 正则语法；ripgrep 拒绝模式时会尝试 JavaScript 回退。path 默认 "."；include 可按 glob 过滤文件（如 "*.ts"）；maxResults 为 1 到 50 的整数（默认 50）。跳过隐藏路径、node_modules、常见敏感文件、二进制或过大文件及符号链接。只读，不使用 shell。
+
+```json
+{
+  "type": "object",
+  "required": [
+    "pattern"
+  ],
+  "properties": {
+    "pattern": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "path": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "include": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "caseSensitive": {
+      "type": "boolean"
+    },
+    "maxResults": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+    }
+  }
+}
+```
+
+Source: [src/server/tools/research.ts](../src/server/tools/research.ts)
+
+## tool todo_write
+
+记录并更新任务列表，用于安排多步工作和展示进度；简单的单步工作跳过。 开始前，每项列出一个具体步骤，包括相关验证。 每次调用都会替换整个列表，必须包含所有当前事项；省略的事项会被删除。 工作变化时及时更新状态；事项完成后立即标记 completed。 仅将正在执行的事项标记为 in_progress；只有实际并行执行的工作，才可有多个 in_progress。 不要用此列表代替计划模式中的计划；它跟踪正在实际执行的步骤。
+
+```json
+{
+  "type": "object",
+  "required": [
+    "todos"
+  ],
+  "properties": {
+    "todos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "content",
+          "status"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "pending"
+              },
+              {
+                "type": "string",
+                "const": "in_progress"
+              },
+              {
+                "type": "string",
+                "const": "completed"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Source: [src/server/tools/todo.ts](../src/server/tools/todo.ts)
+
+## tool ask_user_question
+
+向用户提出最多八个问题（通常一到三个），结束本轮，不等待答复。 当必须由用户决定的选择、缺失的外部引用或重要歧义阻碍推进时使用；不要用来询问可自行检查工作区确认的事实。 问题要简短、直接、自包含，使用用户能理解的表达；不要假设用户了解后台工作或内部名称。 每个问题包含稳定的 id、问题文本、可选的 options（label 和可选的 description）以及 multiSelect。 若推荐某个选项，将其放在首位，并在 label 后加“（推荐）”。 答复会在后续回合作为用户跟进消息送达；当前可继续独立工作，或结束本轮。 等待答复不代表已获许可：不得执行依赖待答问题的操作；超时或未答复不构成同意。 问题待答期间，不要重复提问。
+
+```json
+{
+  "type": "object",
+  "required": [
+    "questions"
+  ],
+  "properties": {
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "question"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "header": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "label"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "multiSelect": {
+            "type": "boolean"
+          }
+        }
+      },
+      "minItems": 1,
+      "maxItems": 8
+    }
+  }
+}
+```
+
+Source: [src/server/tools/interaction.ts](../src/server/tools/interaction.ts)
+
+## tool enter_plan_mode
+
+自行将本会话切换为计划模式，无须询问用户或等待确认。 非简单的实施任务优先进入计划模式，例如新功能、有多种可行方案的工作、多文件重构、架构决策或验收标准不明确的任务。 简单查询、单行修复、明显的缺陷修复、直接回答，以及用户已给出明确详细指令的任务，无须进入计划模式。 计划模式开启时，仅研究仓库和设计计划，不做改动；最后用 exit_plan_mode 提交计划，等待用户批准。 计划模式已经开启时，无须重复调用。
+
+```json
+{
+  "type": "object",
+  "properties": {}
+}
+```
+
+Source: [src/server/tools/plan.ts](../src/server/tools/plan.ts)
+
+## tool exit_plan_mode
+
+将你在计划模式下编写的计划提交给用户批准，然后结束本轮，不等待审阅。 仅用于实施步骤需要规划的代码编写任务；调研任务（收集信息、搜索或读取文件、理解代码库）应直接回答，不提交计划。 调用前，确保计划完整且无歧义：先解决需求或方案中必须由用户决定的重要问题，再提交。 不要另外询问“这个计划可以吗”或“是否继续”；提交计划本身就是批准请求。 这是该助手回复中唯一且最后一次工具调用。计划使用 Markdown，以一级标题（"# <标题>"）开头，随后列出步骤及将执行的验证。 仅在计划模式已开启时调用。 用户在对话中审阅计划；批准后关闭计划模式，确认内容以跟进消息送达。 若用户要求修改，修订计划并再次调用 exit_plan_mode，不要开始实施。 示例：“搜索并理解 vim 模式如何实现”→ 报告发现，不提交计划；“为 vim 实现 yank 模式”→ 提交实施计划；“添加认证，认证方式未定”→ 先询问认证方式，再提交。
+
+```json
+{
+  "type": "object",
+  "required": [
+    "plan"
+  ],
+  "properties": {
+    "plan": {
+      "type": "string"
+    }
+  }
+}
+```
+
+Source: [src/server/tools/plan.ts](../src/server/tools/plan.ts)
+
+## tool skill_load
+
+按 id 加载技能正文或其声明的配套资源。结果包含技能的 baseDirectory、资源原文和可用的相对文件路径。使用工作区文件工具时，将这些路径相对于 baseDirectory 解析；正文仅在显式调用本工具时返回。
+
+```json
+{
+  "type": "object",
+  "required": [
+    "skill"
+  ],
+  "properties": {
+    "skill": {
+      "type": "string",
+      "minLength": 1
+    },
+    "resource": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}
+```
+
+Source: [src/server/tools/skill.ts](../src/server/tools/skill.ts)
+
+## tool subagent
+
+把自包含的任务委派给子智能体；它是一个在独立会话中工作的 Agent， 返回任务结果，不返回中间过程。 它继承本会话的 Agent 配置（工具、模型和工作目录），但不继承消息， 因此任务说明必须自包含：写明任务、范围、适用的约束与授权、 验收标准、是否只读或允许写入，以及应返回的结果证据。 对返回格式有要求时明确写出。子智能体共享工作目录；分配 互不重叠的写入路径，并要求保留其分配范围外的改动。 agent_type 选择内置档案：general-purpose（默认，继承本会话的工作工具， 但不含计划、用户提问、目标或委派工具）或 Explore（只读检索，适合只需结论的大范围代码库搜索；在任务中写明 检索广度 "medium" 或 "very thorough"）。 model 可按 {provider, modelId} 指定子智能体模型，并接受目录和 允许列表校验；省略时继承本会话模型。 适用于需要阅读大量文件才能回答的问题（你保留结论，无须保留文件转储），或 值得独立执行的工作。已知文件或符号的单一事实查询不要委派， 直接搜索即可。搜索一经委派，不要自己重复执行，等待其结果。 本调用会等待子智能体完成，并将最终答复作为工具结果返回； 把相关结果转述给用户。 将 run_in_background 设为 true 可后台启动：调用立即返回，你继续工作， 子智能体结果稍后以跟进消息（结算通知）送达；不要为此等待，也不要 仅为等待它而结束当前回合。
+
+```json
+{
+  "type": "object",
+  "required": [
+    "task"
+  ],
+  "properties": {
+    "task": {
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    },
+    "agent_type": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "general-purpose"
+        },
+        {
+          "type": "string",
+          "const": "Explore"
+        }
+      ]
+    },
+    "model": {
+      "type": "object",
+      "required": [
+        "provider",
+        "modelId"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        }
+      }
+    },
+    "run_in_background": {
+      "type": "boolean"
+    }
+  }
+}
+```
+
+Source: [src/server/tools/subagent.ts](../src/server/tools/subagent.ts)
+
+## tool codemode
+
+Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level `await` and `return` work. No Node, file system, network, or timers. - `await tools.<name>({ ...args })` resolves to a string, or an object if the tool's declaration says so, and rejects with an Error on failure. A tool whose declaration returns an object resolves on failure too when it returned that object; check its fields. Calls still running when the script ends are cancelled. - The script survives a restart: it resumes where it was, without running finished calls again. - Optional first line: `// @options: {"max_output_tokens": 10000, "timeout_ms": 60000}`  Globals: - `text(value)`, `image(dataUrlOrImageBlock)`, `console.log(...)`, and top-level `return` add output; `exit()` ends the script. With several text items, each starts with a `==> text N/M <==` line, and `console` lines follow the other output in one `<console_output>` block. `image()` also saves the image to a temp file and the result names its path. - `store(key, value)` and `load(key)` keep JSON values across codemode calls. - `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, `await describeNamespace(name)`: find tools the `codemode` section does not list.  `models` (all functions return promises): - `models.getModelsOfType(type, provider?)`, `models.getAvailableOfType(type, provider?)` (configured auth only), `models.getModelOfType(type, provider, id)`: the catalog; `type` is "chat", "image", or "classifier". - `models.classify(model, { state: { ... }, images?: [{ type: "image", data, mimeType }], questions: { <id>: { type: "choice", instructions, criteria: { <label>: <meaning> } } | { type: "score", instructions, criteria: [<lowest level>, ..., <highest level>] } | { type: "bool", instructions, criteria: { true: <meaning>, false: <meaning> } } } })` resolves to `{ answers: { <id>: ... }, stopReason, errorMessage?, usage? }`. - `models.generateImages(model, { input: [{ type: "text", text: <prompt> }, ...optional { type: "image", data, mimeType }] })` resolves to `{ output: [image blocks], stopReason, errorMessage?, usage? }`; show each image with `image(block)`. At most 4 classify/generateImages calls run at once; more wait.  The `codemode` section of the system prompt lists the tools scripts can call, by namespace, as far as space allows.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "code"
+  ],
+  "properties": {
+    "code": {
+      "type": "string",
+      "description": "Raw JavaScript source."
+    }
+  }
+}
+```
+
+Source: [src/server/codemode-policy.ts](../src/server/codemode-policy.ts)
+
+## tool tool_search
+
+按需检索并加载未在首轮直连的内置专项工具（团队协作、定时任务、持久目标、浏览器、钩子管理、技能管理、WeTrack 分析）与 MCP 工具。 支持精确工具名（如 "spawn_teammate team_task_create"）或中文意图关键词（如 "定时任务"、"浏览器截图"、"钩子"）；同类需求可在一次查询中列出所需工具名，减少重复加载往返。 匹配的工具会从下一次模型调用起直接可用；只加载当前任务真正需要的工具，默认返回最相关的 4 个（最多 8 个）。
+
+```json
+{
+  "type": "object",
+  "required": [
+    "query"
+  ],
+  "properties": {
+    "query": {
+      "type": "string",
+      "description": "要检索的精确工具名、功能关键词或中文意图描述。"
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8,
+      "description": "最多加载的工具数量（默认 4，上限 8）。"
+    }
+  }
+}
+```
+
+Source: [src/server/conversation/tool-search-policy.ts](../src/server/conversation/tool-search-policy.ts)
 
 ## tool manage_hooks
 
@@ -220,302 +784,6 @@
 
 Source: [src/server/hooks/tool.ts](../src/server/hooks/tool.ts)
 
-## tool read
-
-Read the contents of a file. Supports text files and images (jpg, png, gif, webp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.
-
-```json
-{
-  "type": "object",
-  "required": [
-    "path"
-  ],
-  "properties": {
-    "path": {
-      "type": "string",
-      "description": "Path to the file to read (relative or absolute)"
-    },
-    "offset": {
-      "type": "number",
-      "description": "Line number to start reading from (1-indexed)"
-    },
-    "limit": {
-      "type": "number",
-      "description": "Maximum number of lines to read"
-    }
-  }
-}
-```
-
-Source: [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts)
-
-## tool write
-
-Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.
-
-```json
-{
-  "type": "object",
-  "required": [
-    "path",
-    "content"
-  ],
-  "properties": {
-    "path": {
-      "type": "string",
-      "description": "Path to the file to write (relative or absolute)"
-    },
-    "content": {
-      "type": "string",
-      "description": "Content to write to the file"
-    }
-  }
-}
-```
-
-Source: [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts)
-
-## tool edit
-
-Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.
-
-```json
-{
-  "type": "object",
-  "required": [
-    "path",
-    "edits"
-  ],
-  "properties": {
-    "path": {
-      "type": "string",
-      "description": "Path to the file to edit (relative or absolute)"
-    },
-    "edits": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": [
-          "oldText",
-          "newText"
-        ],
-        "properties": {
-          "oldText": {
-            "type": "string",
-            "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
-          },
-          "newText": {
-            "type": "string",
-            "description": "Replacement text for this targeted edit."
-          }
-        }
-      },
-      "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
-    }
-  }
-}
-```
-
-Source: [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts)
-
-## tool bash
-
-执行 bash 命令，返回 stdout/stderr。优先使用专用工具：内容检索用 grep，查找文件用 glob，已知路径读取用 read，定点编辑用 edit。不要用 `grep -r`、`rg`、`find` 或递归 `ls` 搜索整个工作区。每次调用都启动新的 shell；传入 `workdir`，不要用 `cd`。参数中先提供 `description`，再提供 `command`。删除或移动前，确认解析后的绝对目标路径符合预期；不要操作未经核实的计算路径，并保护路径变量，避免未设置的值扩大操作范围。不要在前台运行开发服务器、监听模式或交互式程序；它们会占住调用直到超时。优先使用单次执行方式和非交互参数（例如 `vitest run`、`tsc --noEmit`、`git commit -m`）。 命令默认等待 10 秒（`yieldTimeMs` 可调整）；仍未结束时返回 `sessionId` 与已有输出，命令继续运行，用 `shell_session` 读取增量输出或写入 stdin。`timeout` 是总时限，到点终止进程。 长输出仅保留末尾，完整输出保存到临时文件。继续前先检查退出码。
-
-```json
-{
-  "type": "object",
-  "required": [
-    "command"
-  ],
-  "properties": {
-    "command": {
-      "type": "string",
-      "description": "要执行的 Bash 命令。"
-    },
-    "description": {
-      "type": "string",
-      "description": "用主动表达简洁说明命令的作用，约 5–10 个词。"
-    },
-    "workdir": {
-      "type": "string",
-      "description": "命令的工作目录，默认使用会话工作区；相对路径以工作区为基准解析。"
-    },
-    "timeout": {
-      "type": "number",
-      "description": "超时秒数（默认 300），命令的总时限，到点终止进程。长时间构建或测试套件可传更大的值。"
-    },
-    "yieldTimeMs": {
-      "type": "number",
-      "description": "前台等待毫秒数（默认 10000，范围 250–30000）。到点仍未结束会返回 `sessionId` 并转入会话轮询。"
-    }
-  }
-}
-```
-
-Source: [src/server/tools/shell/tools.ts](../src/server/tools/shell/tools.ts)
-
-## tool shell_session
-
-续读或续写一个仍在运行的命令会话（`sessionId` 来自 bash/pwsh 的 `status: "running"` 结果）。省略 `stdin` 即纯轮询，返回自上次调用以来的增量输出与运行状态；进程已结束的轮次带最终退出码，之后会话即回收。`sessionId` 无效说明会话已不存在，读结果里的 `fullOutputPath` 可获取完整输出。
-
-```json
-{
-  "type": "object",
-  "required": [
-    "sessionId"
-  ],
-  "properties": {
-    "sessionId": {
-      "type": "string",
-      "description": "要续读的会话 id（来自 bash/pwsh 的 running 结果）。"
-    },
-    "stdin": {
-      "type": "string",
-      "description": "写入进程 stdin 的文本；省略即纯轮询。"
-    },
-    "yieldTimeMs": {
-      "type": "number",
-      "description": "本轮等待毫秒数（默认 10 秒）；进程提前结束立即返回。"
-    }
-  }
-}
-```
-
-Source: [src/server/tools/shell/session.ts](../src/server/tools/shell/session.ts)
-
-## tool list_files
-
-列出当前工作区中的文件和目录相对路径。path 默认 "."；recursive 默认 false；maxEntries 为 1 到 100 的整数（默认 100）。排除隐藏路径、node_modules、常见敏感文件及符号链接。只读，不调用 shell。
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "path": {
-      "type": "string",
-      "maxLength": 1024
-    },
-    "recursive": {
-      "type": "boolean"
-    },
-    "maxEntries": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 100
-    }
-  }
-}
-```
-
-Source: [src/server/tools/research.ts](../src/server/tools/research.ts)
-
-## tool search_files
-
-在工作区文本文件中搜索长度为 1 到 200 字符的单行字面量短语，默认忽略大小写。返回相对路径、从 1 开始的行号和片段。path 默认 "."；recursive 默认 true；maxResults 为 1 到 50 的整数（默认 50）。跳过隐藏路径、常见敏感文件、二进制或过大文件及符号链接。只读，不使用 shell。
-
-```json
-{
-  "type": "object",
-  "required": [
-    "query"
-  ],
-  "properties": {
-    "query": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 200
-    },
-    "path": {
-      "type": "string",
-      "maxLength": 1024
-    },
-    "recursive": {
-      "type": "boolean"
-    },
-    "caseSensitive": {
-      "type": "boolean"
-    },
-    "maxResults": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 50
-    }
-  }
-}
-```
-
-Source: [src/server/tools/research.ts](../src/server/tools/research.ts)
-
-## tool glob
-
-查找路径匹配 glob 模式的文件。模式不含 "/" 时匹配任意深度的文件名；"**" 匹配任意深度。包含隐藏路径；排除 VCS 元数据、node_modules、dist、.data、常见敏感文件及符号链接。按修改时间从新到旧返回最多 100 个路径。只读，不使用 shell。优先使用本工具，不用 find 或 ls -R。
-
-```json
-{
-  "type": "object",
-  "required": [
-    "pattern"
-  ],
-  "properties": {
-    "pattern": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 1024
-    },
-    "path": {
-      "type": "string",
-      "maxLength": 1024
-    },
-    "maxResults": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 100
-    }
-  }
-}
-```
-
-Source: [src/server/tools/research.ts](../src/server/tools/research.ts)
-
-## tool grep
-
-使用正则表达式搜索工作区文本文件（原生 ripgrep，可回退到 JavaScript；默认忽略大小写）。用于查找未知内容或文件位置；已知文件路径时直接用 read。不要通过 shell 运行 `grep` 或 `rg`，它们会绕过工作区策略、输出限制和敏感文件过滤。原生引擎使用 ripgrep 正则语法；ripgrep 拒绝模式时会尝试 JavaScript 回退。path 默认 "."；include 可按 glob 过滤文件（如 "*.ts"）；maxResults 为 1 到 50 的整数（默认 50）。跳过隐藏路径、node_modules、常见敏感文件、二进制或过大文件及符号链接。只读，不使用 shell。
-
-```json
-{
-  "type": "object",
-  "required": [
-    "pattern"
-  ],
-  "properties": {
-    "pattern": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 1024
-    },
-    "path": {
-      "type": "string",
-      "maxLength": 1024
-    },
-    "include": {
-      "type": "string",
-      "maxLength": 1024
-    },
-    "caseSensitive": {
-      "type": "boolean"
-    },
-    "maxResults": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 50
-    }
-  }
-}
-```
-
-Source: [src/server/tools/research.ts](../src/server/tools/research.ts)
-
 ## tool browser
 
 通过 Chrome DevTools Protocol 操作无头 Chromium，用于 shell 工具无法完成的界面验证和页面检查（渲染缺陷、网页控制台、可视化冒烟检查）。action："open" 导航并返回标题、URL 和页面文本（必填 url）；"evaluate" 在页面运行 JS 表达式（必填 expression）；"click" 点击首个匹配 CSS 选择器的元素（必填 selector）；"fill" 设置 input/textarea 的值并触发 input/change 事件（必填 selector 和 value）；"screenshot" 以图像块返回 PNG（可选 fullPage）；"close" 关闭浏览器。每个 pi-web 进程仅启动一次浏览器，使用隔离的配置目录，调用间复用标签页；启动时传 freshProfile 可清空配置。截图成本较高，evaluate 或文本断言足够时优先使用它们。
@@ -585,54 +853,6 @@ Source: [src/server/tools/research.ts](../src/server/tools/research.ts)
 ```
 
 Source: [src/server/tools/browser.ts](../src/server/tools/browser.ts)
-
-## tool todo_write
-
-记录并更新任务列表，用于安排多步工作和展示进度；简单的单步工作跳过。 开始前，每项列出一个具体步骤，包括相关验证。 每次调用都会替换整个列表，必须包含所有当前事项；省略的事项会被删除。 工作变化时及时更新状态；事项完成后立即标记 completed。 仅将正在执行的事项标记为 in_progress；只有实际并行执行的工作，才可有多个 in_progress。 不要用此列表代替计划模式中的计划；它跟踪正在实际执行的步骤。
-
-```json
-{
-  "type": "object",
-  "required": [
-    "todos"
-  ],
-  "properties": {
-    "todos": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": [
-          "content",
-          "status"
-        ],
-        "properties": {
-          "content": {
-            "type": "string"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string",
-                "const": "pending"
-              },
-              {
-                "type": "string",
-                "const": "in_progress"
-              },
-              {
-                "type": "string",
-                "const": "completed"
-              }
-            ]
-          }
-        }
-      }
-    }
-  }
-}
-```
-
-Source: [src/server/tools/todo.ts](../src/server/tools/todo.ts)
 
 ## tool schedule_create
 
@@ -1037,99 +1257,6 @@ Source: [src/server/tools/goal.ts](../src/server/tools/goal.ts)
 
 Source: [src/server/tools/goal.ts](../src/server/tools/goal.ts)
 
-## tool ask_user_question
-
-向用户提出最多八个问题（通常一到三个），结束本轮，不等待答复。 当必须由用户决定的选择、缺失的外部引用或重要歧义阻碍推进时使用；不要用来询问可自行检查工作区确认的事实。 问题要简短、直接、自包含，使用用户能理解的表达；不要假设用户了解后台工作或内部名称。 每个问题包含稳定的 id、问题文本、可选的 options（label 和可选的 description）以及 multiSelect。 若推荐某个选项，将其放在首位，并在 label 后加“（推荐）”。 答复会在后续回合作为用户跟进消息送达；当前可继续独立工作，或结束本轮。 等待答复不代表已获许可：不得执行依赖待答问题的操作；超时或未答复不构成同意。 问题待答期间，不要重复提问。
-
-```json
-{
-  "type": "object",
-  "required": [
-    "questions"
-  ],
-  "properties": {
-    "questions": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": [
-          "id",
-          "question"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "header": {
-            "type": "string"
-          },
-          "question": {
-            "type": "string"
-          },
-          "options": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": [
-                "label"
-              ],
-              "properties": {
-                "label": {
-                  "type": "string"
-                },
-                "description": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "multiSelect": {
-            "type": "boolean"
-          }
-        }
-      },
-      "minItems": 1,
-      "maxItems": 8
-    }
-  }
-}
-```
-
-Source: [src/server/tools/interaction.ts](../src/server/tools/interaction.ts)
-
-## tool enter_plan_mode
-
-自行将本会话切换为计划模式，无须询问用户或等待确认。 非简单的实施任务优先进入计划模式，例如新功能、有多种可行方案的工作、多文件重构、架构决策或验收标准不明确的任务。 简单查询、单行修复、明显的缺陷修复、直接回答，以及用户已给出明确详细指令的任务，无须进入计划模式。 计划模式开启时，仅研究仓库和设计计划，不做改动；最后用 exit_plan_mode 提交计划，等待用户批准。 计划模式已经开启时，无须重复调用。
-
-```json
-{
-  "type": "object",
-  "properties": {}
-}
-```
-
-Source: [src/server/tools/plan.ts](../src/server/tools/plan.ts)
-
-## tool exit_plan_mode
-
-将你在计划模式下编写的计划提交给用户批准，然后结束本轮，不等待审阅。 仅用于实施步骤需要规划的代码编写任务；调研任务（收集信息、搜索或读取文件、理解代码库）应直接回答，不提交计划。 调用前，确保计划完整且无歧义：先解决需求或方案中必须由用户决定的重要问题，再提交。 不要另外询问“这个计划可以吗”或“是否继续”；提交计划本身就是批准请求。 这是该助手回复中唯一且最后一次工具调用。计划使用 Markdown，以一级标题（"# <标题>"）开头，随后列出步骤及将执行的验证。 仅在计划模式已开启时调用。 用户在对话中审阅计划；批准后关闭计划模式，确认内容以跟进消息送达。 若用户要求修改，修订计划并再次调用 exit_plan_mode，不要开始实施。 示例：“搜索并理解 vim 模式如何实现”→ 报告发现，不提交计划；“为 vim 实现 yank 模式”→ 提交实施计划；“添加认证，认证方式未定”→ 先询问认证方式，再提交。
-
-```json
-{
-  "type": "object",
-  "required": [
-    "plan"
-  ],
-  "properties": {
-    "plan": {
-      "type": "string"
-    }
-  }
-}
-```
-
-Source: [src/server/tools/plan.ts](../src/server/tools/plan.ts)
-
 ## tool skill_list
 
 列出当前工作区中发现的技能，仅返回 id 和精简元数据；只有当前可调用工具目录中包含 skill_load 时，才能通过它读取技能正文。
@@ -1138,31 +1265,6 @@ Source: [src/server/tools/plan.ts](../src/server/tools/plan.ts)
 {
   "type": "object",
   "properties": {}
-}
-```
-
-Source: [src/server/tools/skill.ts](../src/server/tools/skill.ts)
-
-## tool skill_load
-
-按 id 加载技能正文或其声明的配套资源。结果包含技能的 baseDirectory、资源原文和可用的相对文件路径。使用工作区文件工具时，将这些路径相对于 baseDirectory 解析；正文仅在显式调用本工具时返回。
-
-```json
-{
-  "type": "object",
-  "required": [
-    "skill"
-  ],
-  "properties": {
-    "skill": {
-      "type": "string",
-      "minLength": 1
-    },
-    "resource": {
-      "type": "string",
-      "minLength": 1
-    }
-  }
 }
 ```
 
@@ -1219,59 +1321,6 @@ Source: [src/server/tools/skill.ts](../src/server/tools/skill.ts)
 ```
 
 Source: [src/server/tools/skill.ts](../src/server/tools/skill.ts)
-
-## tool subagent
-
-把自包含的任务委派给子智能体；它是一个在独立会话中工作的 Agent， 返回任务结果，不返回中间过程。 它继承本会话的 Agent 配置（工具、模型和工作目录），但不继承消息， 因此任务说明必须自包含：写明任务、范围、适用的约束与授权、 验收标准、是否只读或允许写入，以及应返回的结果证据。 对返回格式有要求时明确写出。子智能体共享工作目录；分配 互不重叠的写入路径，并要求保留其分配范围外的改动。 agent_type 选择内置档案：general-purpose（默认，继承本会话的工作工具， 但不含计划、用户提问、目标或委派工具）或 Explore（只读检索，适合只需结论的大范围代码库搜索；在任务中写明 检索广度 "medium" 或 "very thorough"）。 model 可按 {provider, modelId} 指定子智能体模型，并接受目录和 允许列表校验；省略时继承本会话模型。 适用于需要阅读大量文件才能回答的问题（你保留结论，无须保留文件转储），或 值得独立执行的工作。已知文件或符号的单一事实查询不要委派， 直接搜索即可。搜索一经委派，不要自己重复执行，等待其结果。 本调用会等待子智能体完成，并将最终答复作为工具结果返回； 把相关结果转述给用户。 将 run_in_background 设为 true 可后台启动：调用立即返回，你继续工作， 子智能体结果稍后以跟进消息（结算通知）送达；不要为此等待，也不要 仅为等待它而结束当前回合。
-
-```json
-{
-  "type": "object",
-  "required": [
-    "task"
-  ],
-  "properties": {
-    "task": {
-      "type": "string"
-    },
-    "label": {
-      "type": "string"
-    },
-    "agent_type": {
-      "anyOf": [
-        {
-          "type": "string",
-          "const": "general-purpose"
-        },
-        {
-          "type": "string",
-          "const": "Explore"
-        }
-      ]
-    },
-    "model": {
-      "type": "object",
-      "required": [
-        "provider",
-        "modelId"
-      ],
-      "properties": {
-        "provider": {
-          "type": "string"
-        },
-        "modelId": {
-          "type": "string"
-        }
-      }
-    },
-    "run_in_background": {
-      "type": "boolean"
-    }
-  }
-}
-```
-
-Source: [src/server/tools/subagent.ts](../src/server/tools/subagent.ts)
 
 ## tool spawn_teammate
 
@@ -1580,24 +1629,3 @@ Source: [src/server/tools/team.ts](../src/server/tools/team.ts)
 ```
 
 Source: [src/server/tools/team.ts](../src/server/tools/team.ts)
-
-## tool codemode
-
-Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level `await` and `return` work. No Node, file system, network, or timers. - `await tools.<name>({ ...args })` resolves to a string, or an object if the tool's declaration says so, and rejects with an Error on failure. A tool whose declaration returns an object resolves on failure too when it returned that object; check its fields. Calls still running when the script ends are cancelled. - The script survives a restart: it resumes where it was, without running finished calls again. - Optional first line: `// @options: {"max_output_tokens": 10000, "timeout_ms": 60000}`  Globals: - `text(value)`, `image(dataUrlOrImageBlock)`, `console.log(...)`, and top-level `return` add output; `exit()` ends the script. With several text items, each starts with a `==> text N/M <==` line, and `console` lines follow the other output in one `<console_output>` block. `image()` also saves the image to a temp file and the result names its path. - `store(key, value)` and `load(key)` keep JSON values across codemode calls. - `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, `await describeNamespace(name)`: find tools the `codemode` section does not list.  `models` (all functions return promises): - `models.getModelsOfType(type, provider?)`, `models.getAvailableOfType(type, provider?)` (configured auth only), `models.getModelOfType(type, provider, id)`: the catalog; `type` is "chat", "image", or "classifier". - `models.classify(model, { state: { ... }, images?: [{ type: "image", data, mimeType }], questions: { <id>: { type: "choice", instructions, criteria: { <label>: <meaning> } } | { type: "score", instructions, criteria: [<lowest level>, ..., <highest level>] } | { type: "bool", instructions, criteria: { true: <meaning>, false: <meaning> } } } })` resolves to `{ answers: { <id>: ... }, stopReason, errorMessage?, usage? }`. - `models.generateImages(model, { input: [{ type: "text", text: <prompt> }, ...optional { type: "image", data, mimeType }] })` resolves to `{ output: [image blocks], stopReason, errorMessage?, usage? }`; show each image with `image(block)`. At most 4 classify/generateImages calls run at once; more wait.  The `codemode` section of the system prompt lists the tools scripts can call, by namespace, as far as space allows.
-
-```json
-{
-  "type": "object",
-  "required": [
-    "code"
-  ],
-  "properties": {
-    "code": {
-      "type": "string",
-      "description": "Raw JavaScript source."
-    }
-  }
-}
-```
-
-Source: [src/server/codemode-policy.ts](../src/server/codemode-policy.ts)

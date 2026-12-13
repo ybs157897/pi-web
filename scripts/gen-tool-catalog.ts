@@ -35,8 +35,9 @@ const repoRoot = join(fileURLToPath(new URL('../', import.meta.url)))
 const docPath = join(repoRoot, 'docs', 'tool-catalog.md')
 const scanRoot = join(repoRoot, 'src', 'server', 'tools')
 
-// 目录覆盖的五个 agent 变体，即总表的列序；每个变体单独发起一次真实探测请求。
-const VARIANTS = ['default', 'plan', 'readonly', 'subagent-general', 'subagent-explore'] as const
+// 目录覆盖的六个 agent 变体，即总表的列序；default 为默认精简按需模式（compact），
+// full 为全量直连模式（覆盖所有延迟加载的内置工具）。
+const VARIANTS = ['default', 'full', 'plan', 'readonly', 'subagent-general', 'subagent-explore'] as const
 type Variant = (typeof VARIANTS)[number]
 
 /** 每个目录内工具的定义来源；vendor 工具以 `(vendor)` 标注而非仓库路径。 */
@@ -83,9 +84,8 @@ const TOOL_SOURCES: Record<string, string> = {
   team_task_get: 'src/server/tools/team.ts',
   team_task_update: 'src/server/tools/team.ts',
   codemode: 'src/server/codemode-policy.ts',
-  // vendor 工具随 @earendil-works/pi-durable 发布；`tool_search` 仅在 MCP 服务暴露延迟工具时
-  // 注册，裸 demo runtime 不会出现它。
-  tool_search: VENDOR_SOURCE,
+  // 生产级按需工具发现扩展：精确名优先 + 中文别名 + 噪声截断。
+  tool_search: 'src/server/conversation/tool-search-policy.ts',
 }
 
 /**
@@ -274,6 +274,14 @@ async function captureVariants(): Promise<Record<Variant, CapturedTool[]>> {
 
     const requests: Record<Variant, Captured> = {
       default: await probeMarker(await create('Catalog default'), 'catalog-default'),
+      full: await (async () => {
+        await runtime!.updateSettings({ toolLoading: 'full' })
+        try {
+          return await probeMarker(await create('Catalog full'), 'catalog-full')
+        } finally {
+          await runtime!.updateSettings({ toolLoading: 'compact' })
+        }
+      })(),
       plan: await (async () => {
         const id = await create('Catalog plan')
         await runtime!.setPlan(id, true)
@@ -399,7 +407,7 @@ function render(variantTools: Record<Variant, CapturedTool[]>): string {
     '',
     '本目录穷举 pi-web 的内置工具面。每个变体的工具集合都不是手抄源码，而是来自真实 runtime 的模型请求：生成脚本以 demo 模式启动 runtime（与 `tests/prompt-snapshot.test.ts` 同一条生产线），向每个变体发送一条探测消息，捕获到达 provider 的请求并读取其中的工具清单。MCP 动态工具与插件提供的工具不在本目录内。',
     '',
-    '变体含义：`default` 为默认会话（code mode on，全量工具）；`plan` 为计划模式会话；`readonly` 为只读会话；`subagent-general` / `subagent-explore` 为 `subagent` 委派出的子智能体（general / explore profile）。总表按 default 变体的注册序排列，✓ 表示该变体的请求里出现了这个工具，— 表示被该变体的工具过滤排除。',
+    '变体含义：`default` 为默认会话（code mode on + compact 精简按需加载，仅直连核心工具与 `tool_search`）；`full` 为全量直连会话（含全部内置工具）；`plan` 为计划模式会话；`readonly` 为只读会话；`subagent-general` / `subagent-explore` 为 `subagent` 委派出的子智能体（general / explore profile）。总表按 default 变体注册序排列，✓ 表示该变体的首轮请求直连提供该工具，— 表示按需延迟加载（可经 `tool_search` 或 `codemode` 调用）或被权限过滤排除。',
     '',
     '## 总表',
     '',

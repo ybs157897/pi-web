@@ -27,6 +27,7 @@ function metadata(overrides: Partial<ConversationMetadata> = {}): ConversationMe
     pinned: false,
     seenAt: 1_000,
     titleSource: 'user',
+    titleRevised: false,
     queueCreatedAt: {},
     requestReceipts: {},
     workspaceId: null,

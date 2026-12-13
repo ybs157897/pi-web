@@ -26,7 +26,7 @@ import { Todos } from '../tools/todo.ts'
 import { Interactions } from '../tools/interaction.ts'
 import { RuntimeError } from '../runtime-errors.ts'
 import {
-  CONVERSATION_KIND, CTX, DEFAULT_TITLE, META, SUPPORTED_THINKING, assertSubmit, attachmentReferences, fingerprintSubmit,
+  CONVERSATION_KIND, CTX, DEFAULT_TITLE, DEFECT_ANALYSIS_PRELOAD_TOOLS, META, SUPPORTED_THINKING, assertSubmit, attachmentReferences, fingerprintSubmit,
   liveRunTaskId, objectValue, parseConversationId, parseEntryId, safeTitle, submissionContent,
   type ConversationMetadata,
 } from './helpers.ts'
@@ -38,6 +38,7 @@ export interface ConversationsDeps {
   modelRuntime: RuntimeModels
   workspaceFiles: WorkspaceFiles
   memoryExtraction: { scheduleAfterSubmission(conversation: Conversation, request: Submission): void }
+  runAudit?: { scheduleAfterSubmission(conversation: Conversation, request: Submission): void }
   assertOpen(): void
   requireConversation(value: string): Promise<Conversation>
   ensureMetadata(id: ConversationId): Promise<Readonly<ConversationMetadata>>
@@ -54,10 +55,11 @@ export interface ConversationsDeps {
   defaultWorkspace(): WorkspaceSummary | undefined
   assertModelAllowed(model: UiModelRef | undefined, label: string): void
   assertConversationModelAllowed(conversation: Conversation): Promise<void>
+  resolveFastModel?: () => UiModelRef | undefined
   buildAgentChange(
     workspaceId: string,
     accessMode: AccessMode,
-    overrides?: { model?: UiModelRef; thinkingLevel?: ThinkingLevel },
+    overrides?: { model?: UiModelRef; thinkingLevel?: ThinkingLevel; preloadTools?: readonly string[] },
   ): Promise<AgentChange>
 }
 
@@ -70,9 +72,9 @@ export interface ConversationsDeps {
  */
 export function createConversations(deps: ConversationsDeps) {
   const {
-    appState, modelRuntime, workspaceFiles, memoryExtraction, assertOpen, requireConversation,
+    appState, modelRuntime, workspaceFiles, memoryExtraction, runAudit, assertOpen, requireConversation,
     ensureMetadata, withMetadata, markConversationSeen, detailFromView, currentDetail,
-    selectedWorkspace, assertModelAllowed, assertConversationModelAllowed, buildAgentChange,
+    selectedWorkspace, assertModelAllowed, assertConversationModelAllowed, resolveFastModel, buildAgentChange,
     defaultWorkspace,
   } = deps
   const harness = (): Harness => deps.harness()
@@ -133,6 +135,7 @@ export function createConversations(deps: ConversationsDeps) {
     const agent = await buildAgentChange(workspace.id, accessMode, {
       ...(input.model ? { model: input.model } : {}),
       ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
+      ...(analysis ? { preloadTools: DEFECT_ANALYSIS_PRELOAD_TOOLS } : {}),
     })
     const conversation = await harness().createConversation({ ownership: { kind: 'ownerless' }, agent }, CTX)
     if (analysis) {
@@ -180,9 +183,11 @@ export function createConversations(deps: ConversationsDeps) {
       assertModelAllowed(input.model, '所选模型')
       if (!input.model) assertModelAllowed(currentAgent.model, '会话模型')
       if (thinkingLevel && !SUPPORTED_THINKING.has(thinkingLevel)) throw new RuntimeError('INVALID_INPUT', '思考等级无效')
+      const kind = (await harness().snapshot(CONVERSATION_KIND, id, CTX))?.kind
       const change = await buildAgentChange(workspace.id, accessMode, {
         ...(explicitModel ? { model: explicitModel } : {}),
         ...(thinkingLevel ? { thinkingLevel } : {}),
+        ...(kind === 'defectAnalysis' ? { preloadTools: DEFECT_ANALYSIS_PRELOAD_TOOLS } : {}),
       })
       await conversation.configure(change, CTX)
     }
@@ -243,10 +248,11 @@ export function createConversations(deps: ConversationsDeps) {
       whenBusy: input.whenBusy ?? 'followUp',
     }, CTX)
     const status = await request.status(CTX)
-    await harness().commit(async (tx) => {
+    const shouldReviseTitle = await harness().commit(async (tx) => {
       const metadata = await tx.doc(META, conversation.id)
       metadata.requestReceipts[actualRequestId] = { fingerprint, status: 'accepted', submissionId: Number(request.id) }
       if (status.status === 'queued') metadata.queueCreatedAt[String(request.id)] = Date.now()
+      const needsAutoTitle = metadata.titleSource === 'auto' && metadata.titleRevised !== true
       if (metadata.titleSource === 'auto' && metadata.title === DEFAULT_TITLE && input.text.trim()) {
         metadata.title = fallbackSessionTitle(input.text) || DEFAULT_TITLE
       }
@@ -258,12 +264,14 @@ export function createConversations(deps: ConversationsDeps) {
         todos.items = null
         todos.updatedAt = Date.now()
       }
+      return needsAutoTitle
     }, CTX)
-    // 缺陷分析会话的标题由宿主命名（"问题分析 · DTS…"）且已钉住，模型标题只会被
-    // 丢弃——跳过调用而不是白花一次。
+    // 仅对自动命名且尚未由模型修订过标题的普通会话发起一次标题修订；
+    // 用户手工命名、已完成自动修订或缺陷分析会话均跳过，避免每轮白烧旁路 Token。
     const kind = (await harness().snapshot(CONVERSATION_KIND, conversation.id, CTX))?.kind
-    if (kind !== 'defectAnalysis' && input.text.trim()) scheduleTitleRevision(conversation.id, input.text)
+    if (kind !== 'defectAnalysis' && shouldReviseTitle && input.text.trim()) scheduleTitleRevision(conversation.id, input.text)
     memoryExtraction.scheduleAfterSubmission(conversation, request)
+    runAudit?.scheduleAfterSubmission(conversation, request)
     return { submissionId: String(request.id) }
   }
 
@@ -298,18 +306,20 @@ export function createConversations(deps: ConversationsDeps) {
         const conversation = await harness().conversation(id, CTX)
         if (conversation === undefined) return
         const agent = await conversation.agent(CTX)
-        const route = agent.model ?? modelRuntime.defaultModel
+        const route = resolveFastModel?.() ?? agent.model ?? modelRuntime.defaultModel
         if (route === undefined) return
         const model = modelRuntime.models.getModel(route.provider, route.modelId)
         if (model === undefined) return
         const framed = frameTitleMessages([{ seq: 0, text }])
         if (Buffer.byteLength(framed, 'utf8') > TITLE_POLICY.maxInputBytes) return
+        const supported = modelRuntime.supportedThinkingLevels(route.provider, route.modelId)
+        const canDisableThinking = supported?.includes('off') === true
         const titleInput = {
           systemPrompt: titleSystemPrompt(),
           messages: [{ role: 'user' as const, content: framed, timestamp: Date.now() }],
         }
         const titleOptions = {
-          maxTokens: TITLE_POLICY.titleMaxOutputTokens,
+          maxTokens: canDisableThinking ? 128 : TITLE_POLICY.titleMaxOutputTokens,
           timeoutMs: TITLE_POLICY.timeoutMs,
           sessionId: `title-${randomUUID()}`,
           signal: controller.signal,
@@ -325,7 +335,10 @@ export function createConversations(deps: ConversationsDeps) {
         const title = normalizeSessionTitle(result.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n'))
         if (title === '') return
         await withMetadata(id, draft => {
-          if (draft.titleSource === 'auto') draft.title = title
+          if (draft.titleSource === 'auto') {
+            draft.title = title
+            draft.titleRevised = true
+          }
         })
       } catch {
         // 自动标题失败只是警告：回退标题保持不变。

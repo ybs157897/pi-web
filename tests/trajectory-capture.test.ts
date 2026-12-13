@@ -136,7 +136,8 @@ describe('trajectory capture and export', () => {
     const provider = await scriptedProvider()
     cleanups.push(() => provider.close())
     const { runtime, dataDir } = await fixture(provider)
-    const created = await runtime.create({ title: 'Traj', model: { provider: 'repro', modelId: 'repro-model' } })
+    // 不传 title 保持 titleSource: 'auto'，验证首轮自动标题旁路调用落盘。
+    const created = await runtime.create({ model: { provider: 'repro', modelId: 'repro-model' } })
     const conversationId = created.conversation.id
     const submitted = '请读取 notes.md 并给出要点。'
     await runtime.submit(conversationId, { text: submitted, requestId: 'traj-1' })

@@ -18,7 +18,7 @@ export const EXECUTION_POLICY_EXTENSION_NAME = 'execution-policy'
 // 未知工具（含外部 MCP 工具）不能凭名字确立只读行为，因此计划模式白名单按名字枚举。
 const PLAN_TOOLS = new Set([
   'read', 'list_files', 'search_files', 'glob', 'grep', 'skill_list', 'skill_load', 'skill_validate',
-  'ask_user_question', 'exit_plan_mode', 'get_goal', 'codemode',
+  'ask_user_question', 'exit_plan_mode', 'get_goal', 'codemode', 'tool_search',
   'subagent', 'spawn_teammate', 'list_agents', 'wait_agent', 'interrupt_agent',
   'team_task_list', 'team_task_get',
 ])

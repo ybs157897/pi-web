@@ -33,6 +33,8 @@ export interface WorkspacesDeps {
   assertNoAutomationReferences(items: readonly Automation[], id: string): void
   /** 某个会话绑定的模型，用于提交信息建议。 */
   conversationModel(value: string): Promise<{ provider: string; modelId: string } | undefined>
+  /** 可选轻量辅助模型：配置时优先用于提交信息生成。 */
+  fastModel?: () => { provider: string; modelId: string } | undefined
 }
 
 /**
@@ -147,9 +149,10 @@ export function createWorkspaces(deps: WorkspacesDeps) {
     if (!status.isRepository) throw new RuntimeError('INVALID_INPUT', '工作区不在 Git 仓库中')
     if (status.files.length === 0) throw new RuntimeError('INVALID_INPUT', '没有可提交的改动')
     if (!input.includeUnstaged && diff.trim() === '') throw new RuntimeError('INVALID_INPUT', '没有已暂存的改动')
-    const route = input.conversationId === undefined
-      ? modelRuntime.defaultModel
-      : await conversationModel(input.conversationId) ?? modelRuntime.defaultModel
+    const route = deps.fastModel?.()
+      ?? (input.conversationId === undefined
+        ? modelRuntime.defaultModel
+        : await conversationModel(input.conversationId) ?? modelRuntime.defaultModel)
     if (route === undefined) throw new RuntimeError('MODEL_UNAVAILABLE', '没有可用的模型')
     const model = modelRuntime.models.getModel(route.provider, route.modelId)
     if (model === undefined) throw new RuntimeError('MODEL_UNAVAILABLE', '会话模型不在 Pi 模型目录中')
@@ -162,7 +165,11 @@ export function createWorkspaces(deps: WorkspacesDeps) {
       { conversationId: input.conversationId, purpose: 'commit-message' },
       route,
       commitInput,
-      () => modelRuntime.models.completeSimple(model, commitInput, { maxTokens: 512, timeoutMs: 30_000, sessionId: `git-commit-${randomUUID()}` }),
+      () => modelRuntime.models.completeSimple(model, commitInput, {
+        maxTokens: 512,
+        timeoutMs: 30_000,
+        sessionId: `git-commit-${randomUUID()}`,
+      }),
     )
     if (result.stopReason !== 'stop') throw new RuntimeError('PROVIDER_ERROR', '模型没有返回提交信息')
     const message = normalizeCommitMessage(result.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n'))

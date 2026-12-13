@@ -14,6 +14,7 @@ import {
   mergeFileLists,
   parseFileLists,
   pruneToolResults,
+  pruneTriggerTokens,
   serializeForSummary,
   shouldCompactContext,
   stripFileLists,
@@ -152,6 +153,23 @@ describe('tool-result pruning', () => {
   it('returns the same array when nothing qualifies', () => {
     const messages = [toolResult('small'), toolResult('small')]
     expect(pruneToolResults(messages)).toBe(messages)
+  })
+
+  // 提前触发水位：小窗口按 50%，1M 大窗口封顶 48k 软上限，4k 以上旧输出压缩到 2.6k 以内。
+  it('caps prune trigger at the 48k soft limit and compacts 5k old outputs', () => {
+    expect(pruneTriggerTokens({ contextWindow: 64_000 })).toBe(32_000)
+    expect(pruneTriggerTokens({ contextWindow: 200_000 })).toBe(48_000)
+    expect(pruneTriggerTokens({ contextWindow: 1_000_000 })).toBe(48_000)
+
+    const messages = [
+      toolResult('a'.repeat(5_000), 'bash'),
+      ...Array.from({ length: 4 }, () => toolResult('recent')),
+    ]
+    const pruned = pruneToolResults(messages)
+    const first = pruned[0]
+    const text = first?.role === 'toolResult' && first.content[0]?.type === 'text' ? first.content[0].text : ''
+    expect(text.length).toBeLessThan(2_600)
+    expect(text).toContain('tool result middle pruned')
   })
 })
 

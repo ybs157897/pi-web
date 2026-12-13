@@ -10,7 +10,7 @@ import type {
   ThinkingLevel,
   WorkspaceSummary,
 } from '../../shared/types.ts'
-import { COLLAPSE_TIMINGS, CODEMODE_MODES, PERFORMANCE_USAGE_MODES, SHORTCUT_COMMANDS, TRANSCRIPT_VIEW_MODES } from '../../shared/types.ts'
+import { COLLAPSE_TIMINGS, CODEMODE_MODES, PERFORMANCE_USAGE_MODES, SHORTCUT_COMMANDS, TOOL_LOADING_MODES, TRANSCRIPT_VIEW_MODES } from '../../shared/types.ts'
 
 const modelRef = z.object({ provider: z.string().min(1).max(100), modelId: z.string().min(1).max(256) }).strict()
 const thinking = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -33,11 +33,14 @@ const settingsSchema = z.object({
   codingViews: z.boolean(),
   busySendMode: z.enum(['followUp', 'steer']),
   defaultModel: modelRef.optional(),
+  fastModel: modelRef.optional(),
   modelAllowlist,
   defaultThinkingLevel: thinking,
   defaultAccessMode: accessMode,
   /** Pi 代码模式开关；此设置出现之前写入的文件读取为 `on`。 */
   codemodeMode: z.enum(CODEMODE_MODES).default('on'),
+  /** 内置工具加载模式：默认 `compact` 按需延迟加载低频内置工具。 */
+  toolLoading: z.enum(TOOL_LOADING_MODES).default('compact'),
   /** 跨会话记忆开关；此设置出现之前写入的文件读取为关闭。 */
   memoryEnabled: z.boolean().default(false),
   /** 中文思考提示段（随 personal-instructions 注入）；本字段加入之前落盘的旧文件读取为关闭。 */
@@ -237,6 +240,7 @@ function defaultSettings(defaultThinkingLevel: ThinkingLevel | undefined, worksp
     defaultThinkingLevel: defaultThinkingLevel ?? 'medium',
     defaultAccessMode: DEFAULT_ACCESS,
     codemodeMode: 'on',
+    toolLoading: 'compact',
     memoryEnabled: false,
     chineseReasoning: false,
     showAnalysisConversations: false,

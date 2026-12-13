@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { CODEMODE_TOOL_NAME } from '@earendil-works/pi-durable/codemode'
+import { TOOL_SEARCH_TOOL_NAME } from '@earendil-works/pi-durable/tool-search'
 import { defineExtension, section, type Extension } from '@earendil-works/pi-durable'
 import { Plans } from '../tools/plan.ts'
 import { Subagents } from './subagent-policy.ts'
@@ -113,6 +114,9 @@ function toolGuidance(input: { agent: PromptAgent }): string {
     routeText(route('bash'),
       'shell 只用于构建、测试、git、进程等没有专用工具的操作。',
       '在 `codemode` 里用 `await tools.bash(...)` 执行没有专用工具的操作；传 `workdir` 而不是反复 `cd`，并检查退出码。'),
+    route(TOOL_SEARCH_TOOL_NAME) === 'direct'
+      ? '- 未在首轮直连的专项工具（团队协作、定时任务、持久目标、浏览器、钩子管理、技能管理、MCP）均按需加载：先用 `tool_search` 精准检索所需工具（或经 `codemode` 脚本调用），不要编造未加载工具的参数。'
+      : undefined,
   ].filter((line): line is string => line !== undefined)
 
   return lines.length === 0 ? '' : ['本请求的工具使用约定：', ...lines].join('\n')

@@ -130,6 +130,8 @@ export type SubagentToolOptions = {
   prepareChild: (tx: Tx, childId: ConversationId, parentId: ConversationId, label: string) => Promise<void>
   /** 对显式选取的子模型按目录与允许列表校验并夹取。 */
   resolveChildModel?: ChildModelResolver
+  /** Explore 档案未显式指定模型时的默认轻量模型路由；缺省或失效时回退继承父会话模型。 */
+  defaultExploreModel?: () => ChildModelRef | undefined
   /** 允许列表中 provider 带凭据的目录模型，供委派 section 的模型行使用。 */
   availableChildModels?: () => ChildModelList | Promise<ChildModelList>
   /** 子提交结算后，把一次后台委派的结果送达父会话。 */
@@ -152,7 +154,9 @@ async function childAgentChange(
 ): Promise<AgentChange> {
   const profile = profileByName(profileName)
   const readonlyTools = profile.readonlyTools
-  const resolve = model !== undefined && options.resolveChildModel !== undefined ? options.resolveChildModel : undefined
+  const implicitExploreModel = model === undefined && profile.name === 'Explore' ? options.defaultExploreModel?.() : undefined
+  const targetModel = model ?? implicitExploreModel
+  const resolve = targetModel !== undefined && options.resolveChildModel !== undefined ? options.resolveChildModel : undefined
   const parent = readonlyTools !== undefined || resolve !== undefined ? await api.agent(context) : undefined
   const readRoute = parent === undefined ? 'unavailable' : resolveToolRoute(parent, 'read')
   // codemode-only 下直接提供的工具不含嵌套启用的工具。
@@ -164,9 +168,19 @@ async function childAgentChange(
   if (readonlyTools !== undefined && readRoute === 'unavailable') {
     throw new Error('The Explore subagent needs the read tool; this conversation cannot delegate read-only research.')
   }
-  const resolved = model !== undefined && resolve !== undefined && parent !== undefined
-    ? resolve(model, { thinkingLevel: parent.thinkingLevel })
-    : undefined
+  let resolved: ReturnType<ChildModelResolver> | undefined
+  if (targetModel !== undefined && resolve !== undefined && parent !== undefined) {
+    if (model !== undefined) {
+      resolved = resolve(targetModel, { thinkingLevel: parent.thinkingLevel })
+    } else {
+      // 隐式 Explore 轻量模型路由：把思考档尽量压到最低，且目录/白名单异常时静默回退继承父模型。
+      try {
+        resolved = resolve(targetModel, { thinkingLevel: 'off' })
+      } catch {
+        resolved = undefined
+      }
+    }
+  }
   return {
     instructions: profile.systemPrompt,
     ...(tools === undefined ? {} : { tools }),

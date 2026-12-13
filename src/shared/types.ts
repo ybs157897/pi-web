@@ -93,6 +93,12 @@ export type PerformanceUsageMode = typeof PERFORMANCE_USAGE_MODES[number]
  */
 export const CODEMODE_MODES = ['off', 'on', 'only'] as const
 export type CodemodeMode = typeof CODEMODE_MODES[number]
+/**
+ * 内置工具加载策略：`compact` 默认仅直连程序员高频核心工具，低频/专项工具标为 deferred
+ * 经 `tool_search` 或 `codemode` 按需调用，大幅降低首轮固定 Token 开销；`full` 全量直连。
+ */
+export const TOOL_LOADING_MODES = ['compact', 'full'] as const
+export type ToolLoadingMode = typeof TOOL_LOADING_MODES[number]
 
 export interface AppSettings {
   theme: 'system' | 'light' | 'dark'
@@ -110,6 +116,8 @@ export interface AppSettings {
   codingViews: boolean
   busySendMode: 'followUp' | 'steer'
   defaultModel?: ModelRef
+  /** 轻量辅助模型：用于自动标题、压缩摘要、记忆提取、Commit Message 与 Explore 只读调研；缺省回退会话/默认模型。 */
+  fastModel?: ModelRef
   /**
    * Models this project may use: `provider/modelId` entries, or `provider/prefix*`
    * prefix patterns. Empty means no filtering. Only affects this project's model
@@ -120,6 +128,8 @@ export interface AppSettings {
   defaultAccessMode: AccessMode
   /** Pi code mode for agents built from these settings; `only` hides the native tools from the model. */
   codemodeMode: CodemodeMode
+  /** 内置工具加载模式：`compact` 按需加载低频工具省 Token；`full` 全量直连。 */
+  toolLoading: ToolLoadingMode
   /** 跨会话项目记忆：索引注入、记忆写入与后台提取。 */
   memoryEnabled: boolean
   /** 把模型的思考（reasoning）语言固定为中文：随 personal-instructions section 每请求注入指令。 */
@@ -129,8 +139,9 @@ export interface AppSettings {
   defaultWorkspaceId?: string
   shortcuts?: Partial<Record<ShortcutCommand, string>>
 }
-export type UpdateAppSettingsInput = Omit<Partial<AppSettings>, 'defaultModel' | 'defaultWorkspaceId' | 'shortcuts'> & {
+export type UpdateAppSettingsInput = Omit<Partial<AppSettings>, 'defaultModel' | 'fastModel' | 'defaultWorkspaceId' | 'shortcuts'> & {
   defaultModel?: ModelRef | null
+  fastModel?: ModelRef | null
   defaultWorkspaceId?: string | null
   shortcuts?: AppSettings['shortcuts'] | null
 }
@@ -842,3 +853,95 @@ export interface RetryInput { entryId: string; requestId: string }
 export interface RetryResult { conversationId: string; submissionId: string }
 export interface FeedbackInput { entryId: string; rating: 'up' | 'down' | null }
 export interface ApiError { error: string; code?: string }
+
+/** 0-Token 轨迹体检信号码：纯确定性规则从单次 Run 轨迹推导。 */
+export type AuditSignalCode =
+  | 'cache_break'
+  | 'repeat_file_read'
+  | 'tool_retry_loop'
+  | 'oversized_tool_output'
+  | 'blind_search_spread'
+  | 'excessive_rounds'
+  | 'unverified_edit'
+  | 'aborted_run'
+  | 'high_sidecall_ratio'
+  | 'overthinking_output'
+
+export interface AuditSignal {
+  code: AuditSignalCode
+  severity: 'info' | 'warn'
+  summary: string
+  detail?: string
+}
+
+/** 0-Token 自动推导的自我迭代优化建议（基于历史遥测模式，零模型开销）。 */
+export interface OptimizationHint {
+  id: string
+  category: 'reasoning' | 'tools' | 'cache' | 'workflow'
+  priority: 'high' | 'medium'
+  title: string
+  detail: string
+  evidence: string
+}
+
+/** 单次 Run 的 0-Token 评分卡与行为指纹。 */
+export interface RunScorecard {
+  id: string
+  conversationId: string
+  submissionId: string
+  workspaceId: string | null
+  recordedAt: number
+  durationMs: number
+  status: 'done' | 'unanswered'
+  reason?: string
+  llmRounds: number
+  toolCalls: number
+  toolErrors: number
+  /** 本次 Run 期间经历的上下文压缩次数（长任务核心指标）。 */
+  compactions?: number
+  ttftP50Ms?: number
+  ttftMaxMs?: number
+  usage: {
+    input: number
+    output: number
+    cacheRead: number
+    cacheWrite: number
+    totalTokens: number
+    costTotal: number
+    cacheHitRatio: number
+    /** 本次 Run 内单轮达到的最大上下文窗口输入深度（input + cacheRead + cacheWrite）。 */
+    peakContextTokens?: number
+  }
+  sideCalls: {
+    count: number
+    totalTokens: number
+    costTotal: number
+    purposes: Record<string, number>
+  }
+  toolsUsed: Record<string, number>
+  toolErrorCounts: Record<string, number>
+  toolSequences: string[]
+  shellCommands: string[]
+  touchedPaths: string[]
+  signals: AuditSignal[]
+  /** 0–100 综合效率与质量分。 */
+  score: number
+}
+
+/** 跨会话遥测汇总与高频使用模式（供前端看板与自我迭代引擎消费）。 */
+export interface TelemetryOverview {
+  totalRuns: number
+  totalTokens: number
+  totalCost: number
+  avgCacheHitRatio: number
+  avgLlmRounds: number
+  avgScore: number
+  signalCounts: Partial<Record<AuditSignalCode, number>>
+  topTools: Array<{ name: string; count: number; errorCount: number }>
+  topShellCommands: Array<{ command: string; count: number }>
+  topToolSequences: Array<{ sequence: string; count: number }>
+  /** 基于累计遥测自动推导的 0-Token 优化建议清单。 */
+  hints: OptimizationHint[]
+  recentRuns: RunScorecard[]
+  updatedAt: number
+}

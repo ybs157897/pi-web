@@ -10,10 +10,18 @@ import type { Context } from '@earendil-works/chord/context'
 import { withNoMatchSuccess } from './common.ts'
 import { LegacyAwareDecoder } from '../shared/text-decode.ts'
 
-/** 单次 shell 工具输出的最大字节数（保留尾部）。 */
-export const MAX_OUTPUT_BYTES = 50 * 1_024
-/** 单次 shell 工具输出的最大行数。 */
-export const MAX_OUTPUT_LINES = 2_000
+/** 读取正整数环境变量；缺省或非法时回退 fallback。 */
+function positiveShellEnv(name: string, fallback: number): number {
+  const raw = process.env[name]
+  if (raw === undefined) return fallback
+  const value = Number(raw)
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback
+}
+
+/** 单次 shell 工具输出的最大字节数（保留尾部；完整输出始终落盘供按需 read）。 */
+export const MAX_OUTPUT_BYTES = positiveShellEnv('PI_WEB_SHELL_MAX_OUTPUT_BYTES', 16 * 1_024)
+/** 单次 shell 工具输出的最大行数（保留尾部）。 */
+export const MAX_OUTPUT_LINES = positiveShellEnv('PI_WEB_SHELL_MAX_OUTPUT_LINES', 400)
 /** 前台等待预算：超过后命令让渡为可轮询会话（对应 codex 的 `yield_time_ms`）。 */
 export const YIELD_TIME_MS = 10_000
 /** 模型可传的最小让渡毫秒数。 */

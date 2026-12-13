@@ -35,10 +35,12 @@ import type {
   ProviderInput,
   ProviderTestResult,
   RenameWorkspaceInput,
+  RunScorecard,
   SubmitInput,
   SubagentSummary,
   SwitchGitBranchInput,
   TeamView,
+  TelemetryOverview,
   ThinkingLevel,
   UpdateAppSettingsInput,
   UpdateAutomationInput,
@@ -76,6 +78,10 @@ export interface Runtime {
   compact(id: string): Promise<void>
   /** 会话完整轨迹，按时间排序的 JSONL：entry、task 与采集到的请求。 */
   trajectory(id: string): Promise<string>
+  /** 跨会话 0-Token 轨迹评分卡汇总与高频行为统计。 */
+  telemetryOverview(limit?: number): Promise<TelemetryOverview>
+  /** 指定会话历次 Run 的 0-Token 评分卡列表（最新在前）。 */
+  conversationScorecards(id: string): Promise<RunScorecard[]>
   goal(id: string, input: GoalUpdateRequest): Promise<ConversationDetail>
   /** 开关计划模式；批准一次计划审阅同样会将其关闭。 */
   setPlan(id: string, active: boolean): Promise<ConversationDetail>

@@ -57,6 +57,9 @@ export function createSettings(deps: SettingsDeps) {
     if (input.defaultModel && !modelRuntime.models.getModel(input.defaultModel.provider, input.defaultModel.modelId)) {
       throw new RuntimeError('MODEL_UNAVAILABLE', '默认模型不在 Pi 模型目录中')
     }
+    if (input.fastModel && !modelRuntime.models.getModel(input.fastModel.provider, input.fastModel.modelId)) {
+      throw new RuntimeError('MODEL_UNAVAILABLE', '轻量辅助模型不在 Pi 模型目录中')
+    }
     let nextAllowlist: string[] | undefined
     if (input.modelAllowlist !== undefined) {
       nextAllowlist = normalizeModelAllowlist(input.modelAllowlist)
@@ -68,6 +71,9 @@ export function createSettings(deps: SettingsDeps) {
     if (input.defaultModel && !modelWithinAllowlist(nextAllowlist ?? appState.snapshot().settings.modelAllowlist, input.defaultModel)) {
       throw new RuntimeError('MODEL_UNAVAILABLE', '默认模型不在模型白名单内')
     }
+    if (input.fastModel && !modelWithinAllowlist(nextAllowlist ?? appState.snapshot().settings.modelAllowlist, input.fastModel)) {
+      throw new RuntimeError('MODEL_UNAVAILABLE', '轻量辅助模型不在模型白名单内')
+    }
     if (input.defaultWorkspaceId && !appState.snapshot().workspaces.some(item => item.id === input.defaultWorkspaceId)) {
       throw new RuntimeError('NOT_FOUND', '默认工作区不存在')
     }
@@ -75,6 +81,7 @@ export function createSettings(deps: SettingsDeps) {
       throw new RuntimeError('UNSUPPORTED', '当前系统无法启用工作区写入沙盒')
     }
     const previousCodemodeMode = appState.snapshot().settings.codemodeMode
+    const previousToolLoading = appState.snapshot().settings.toolLoading
     const saved = await appState.update(state => {
       if (input.theme !== undefined) state.settings.theme = input.theme
       if (input.locale !== undefined) state.settings.locale = input.locale
@@ -93,12 +100,15 @@ export function createSettings(deps: SettingsDeps) {
       if (input.defaultThinkingLevel !== undefined) state.settings.defaultThinkingLevel = input.defaultThinkingLevel
       if (input.defaultAccessMode !== undefined) state.settings.defaultAccessMode = input.defaultAccessMode
       if (input.codemodeMode !== undefined) state.settings.codemodeMode = input.codemodeMode
+      if (input.toolLoading !== undefined) state.settings.toolLoading = input.toolLoading
       if (input.memoryEnabled !== undefined) state.settings.memoryEnabled = input.memoryEnabled
       // 中文思考：section 渲染每请求读快照，这里落盘即可，无需同步 idle 会话。
       if (input.chineseReasoning !== undefined) state.settings.chineseReasoning = input.chineseReasoning
       if (input.showAnalysisConversations !== undefined) state.settings.showAnalysisConversations = input.showAnalysisConversations
       if (input.defaultModel === null) delete state.settings.defaultModel
       else if (input.defaultModel !== undefined) state.settings.defaultModel = { ...input.defaultModel }
+      if (input.fastModel === null) delete state.settings.fastModel
+      else if (input.fastModel !== undefined) state.settings.fastModel = { ...input.fastModel }
       if (input.defaultWorkspaceId === null) {
         if (launchWorkspace === undefined) delete state.settings.defaultWorkspaceId
         else state.settings.defaultWorkspaceId = launchWorkspace.id
@@ -108,9 +118,11 @@ export function createSettings(deps: SettingsDeps) {
       else if (input.shortcuts !== undefined) state.settings.shortcuts = structuredClone(input.shortcuts)
       return structuredClone(state.settings)
     })
-    // Code mode 存在每个会话的 agent 里，显式切换立即生效；文档布局开关刻意不同步——
-    // 它只改变此后新建会话的契约，已打开的会话保持创建时的选择。重启仍会把空闲会话对齐到当前设置。
-    if (input.codemodeMode !== undefined && input.codemodeMode !== previousCodemodeMode) await syncIdleAgents()
+    // Code mode 与工具加载模式存在每个会话的 agent 里，显式切换立即同步空闲会话。
+    if ((input.codemodeMode !== undefined && input.codemodeMode !== previousCodemodeMode)
+      || (input.toolLoading !== undefined && input.toolLoading !== previousToolLoading)) {
+      await syncIdleAgents()
+    }
     return saved
   }
 

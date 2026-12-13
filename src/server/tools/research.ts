@@ -520,7 +520,7 @@ async function findRegexMatches(
 /** `list_files` 工具：列出工作区文件与目录相对路径，边界见 execute 注释。 */
 const listFilesTool = defineTool({
   name: 'list_files',
-  description: `列出当前工作区中的文件和目录相对路径。path 默认 "."；recursive 默认 false；maxEntries 为 1 到 ${MAX_LIST_ENTRIES} 的整数（默认 ${MAX_LIST_ENTRIES}）。排除隐藏路径、node_modules、常见敏感文件及符号链接。只读，不调用 shell。`,
+  description: `列出当前工作区中的文件和目录相对路径。已知文件路径时直接用 read，仅在未知目录结构时列目录。path 默认 "."；recursive 默认 false；maxEntries 为 1 到 ${MAX_LIST_ENTRIES} 的整数（默认 ${MAX_LIST_ENTRIES}）。排除隐藏路径、node_modules、常见敏感文件及符号链接。只读，不调用 shell。`,
   parameters: Type.Object({
     path: Type.Optional(Type.String({ maxLength: MAX_PATH_LENGTH })),
     recursive: Type.Optional(Type.Boolean()),
