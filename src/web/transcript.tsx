@@ -10,6 +10,7 @@ import type { MarkdownPathImages } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatMessage, ContentBlock, FileArtifact, InteractionRequest, SubagentSummary } from '../shared/types.ts'
 import type { PluginContextEntry, PluginUiPage } from '../shared/plugin-ui.ts'
 import { api } from './api.ts'
+import { copyText } from './browser-compat.ts'
 import { useUiPreferences } from './ui-preferences.tsx'
 import ChangedFiles from './ChangedFiles.tsx'
 import ToolCard, { toolIcon } from './ToolCard.tsx'
@@ -330,7 +331,7 @@ function MessageRow({ message, onOpenFile, resolveFileImage, t }: {
     const text = messageText(message)
     if (text === '') return
     try {
-      await navigator.clipboard.writeText(text)
+      await copyText(text)
       setCopied(true)
       window.setTimeout(() => { setCopied(false) }, 1500)
     } catch (error) {
@@ -613,7 +614,7 @@ function AssistantResponse({ response, run, last, live, showChanges, onInspectDi
   const copy = async (): Promise<void> => {
     if (text === '') return
     try {
-      await navigator.clipboard.writeText(text)
+      await copyText(text)
       setCopied(true)
       window.setTimeout(() => { setCopied(false) }, 1500)
     } catch (error) {

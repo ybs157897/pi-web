@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { IconChevronDownOutlineRegular, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SubagentSummary } from '../shared/types.ts'
 import { api } from './api.ts'
+import { randomId } from './browser-compat.ts'
 import { useUiPreferences } from './ui-preferences.tsx'
 import css from './SubagentPanel.module.css'
 
@@ -236,7 +237,7 @@ export default function SubagentPanel({ conversationId, subagents, onOpen, onNot
     if (text === '') return
     setFollowUp(undefined)
     void control(
-      () => api.childMessage(conversationId, followUp.id, { text, requestId: crypto.randomUUID() }),
+      () => api.childMessage(conversationId, followUp.id, { text, requestId: randomId() }),
       t('无法发送子智能体消息', 'Could not message the subagent'),
     )
   }

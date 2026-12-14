@@ -8,8 +8,10 @@
   },
   "scripts": {
     "dev": "tsx src/server/index.ts",
+    "dev:lan": "tsx src/server/index.ts --lan",
     "build": "vite build",
     "start": "tsx src/server/index.ts --production",
+    "start:lan": "tsx src/server/index.ts --production --lan",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:live": "tsx scripts/live-check.ts",

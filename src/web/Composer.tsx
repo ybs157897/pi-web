@@ -18,6 +18,7 @@ import ComposerUsage from './ComposerUsage.tsx'
 import type { ConversationStats } from './render-model.ts'
 import { matchesShortcut, resolveShortcuts } from './keyboard.ts'
 import { CHAT_EMPTY_GREETINGS, chatEmptyGreeting, greetingFontSizePx, nextGreetingDelayMs } from './greeting.ts'
+import { randomId } from './browser-compat.ts'
 import css from './Composer.module.css'
 
 export interface DraftImage { id: string; file: File; preview: string; data: string; mimeType: string; status: 'reading' | 'ready' | 'error'; error?: string }
@@ -346,7 +347,7 @@ export default function Composer(props: ComposerProps) {
     if (!onUpdateQueue || queueSaving) return
     setQueueSaving(item.id); setQueueError('')
     const key = JSON.stringify([item.id, text, mode, item.images])
-    if (queueAttempt.current?.key !== key) queueAttempt.current = { key, requestId: crypto.randomUUID() }
+    if (queueAttempt.current?.key !== key) queueAttempt.current = { key, requestId: randomId() }
     try {
       await onUpdateQueue(item.id, { text, requestId: queueAttempt.current.requestId, whenBusy: mode, images: item.images })
       queueAttempt.current = null

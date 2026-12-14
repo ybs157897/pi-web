@@ -226,22 +226,33 @@ type RuntimeFailure = { code?: unknown; message?: unknown }
 type PublicFailure = { status: 400 | 403 | 404 | 409 | 413 | 415 | 422 | 500 | 502; code: string; message: string }
 
 /**
+ * 校验并归一化 HTTP authority（Host 头或 URL host 部分）。
+ * @param authority Host 头或 URL host 原文。
+ * @returns 归一化 host 与去括号后的 hostname；含空白、凭据、路径、查询、逗号列表或非法主机名时返回 undefined。
+ */
+function parseAuthority(authority: string): { normalized: string; hostname: string } | undefined {
+  const value = authority.trim().toLowerCase()
+  if (value.length === 0 || value.includes(',') || /[\s\\]/.test(value)) return undefined
+  try {
+    const url = new URL(`http://${value}`)
+    const hostname = url.hostname.replace(/^\[|\]$/g, '')
+    if (url.username || url.password || url.pathname !== '/' || url.search || url.hash || hostname.length === 0) return undefined
+    return { normalized: url.host, hostname }
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * 校验请求的 Host 是否为本机权威（localhost / 127.0.0.1 / ::1）。
  * @param authority Host 头或 URL host 原文。
  * @returns 归一化 host 与 hostname；含凭据、路径、查询、逗号列表或非本机名时返回 undefined。
  */
 function isLocalAuthority(authority: string): { normalized: string; hostname: string } | undefined {
-  const value = authority.trim().toLowerCase()
-  if (value.length === 0 || value.includes(',')) return undefined
-  try {
-    const url = new URL(`http://${value}`)
-    const hostname = url.hostname.replace(/^\[|\]$/g, '')
-    if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) return undefined
-    if (hostname !== 'localhost' && hostname !== '127.0.0.1' && hostname !== '::1') return undefined
-    return { normalized: url.host, hostname }
-  } catch {
-    return undefined
-  }
+  const parsed = parseAuthority(authority)
+  if (!parsed) return undefined
+  if (parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1' && parsed.hostname !== '::1') return undefined
+  return parsed
 }
 
 /**
@@ -369,35 +380,45 @@ function sseEvent(event: string): Uint8Array {
  * 贡献：全部 /api 路由（会话、交互、模型、provider、设置、个性化、工作区、文件、Git、
  * 技能、插件、反馈、自动化、WeTrack），以及三条 SSE 流（会话快照、模型目录、插件概览）。
  * @param runtime 运行时实现（contracts.ts 的 Runtime）。
- * @param options.demo 演示模式标记（health 返回）；options.staticRoot 生产静态资源根目录。
+ * @param options.demo 演示模式标记（health 返回）；options.staticRoot 生产静态资源根目录；
+ *               options.allowRemoteHosts 局域网/非回环监听时放行合法远端 Host（仍严格要求同源）。
  * @returns Hono 应用对象，附加 shutdown()：中止 SSE（AbortController）并等待全部活跃流结束。
- * 内部逻辑：全局中间件做本机权威与同源校验（拒绝跨站）、关闭期返回 503，并设置安全响应头；
+ * 内部逻辑：全局中间件做权威与同源校验（默认仅限本机，局域网模式放行合法 Host 但继续拒绝跨站）、关闭期返回 503，并设置安全响应头；
  * SSE 流监听 shutdown 信号与请求 abort 信号，脏标记 + 背压等待推快照；插件流按 watchPlugins
  * 推送最新概览。静态模式挂根级资源、/assets 与 SPA 回退（API 404 除外）。
  */
-export function createApp(runtime: Runtime, options: { demo?: boolean; staticRoot?: string } = {}) {  const app = new Hono()
+export function createApp(runtime: Runtime, options: { demo?: boolean; staticRoot?: string; allowRemoteHosts?: boolean } = {}) {
+  const app = new Hono()
   const shutdown = new AbortController()
   const activeStreams = new Set<Promise<void>>()
   let shuttingDown = false
+  const allowRemoteHosts = options.allowRemoteHosts === true
+  const parseAllowedAuthority = allowRemoteHosts ? parseAuthority : isLocalAuthority
 
   app.use('*', async (c, next) => {
     const authority = c.req.header('host') ?? new URL(c.req.url).host
-    const localHost = authority ? isLocalAuthority(authority) : undefined
-    if (!localHost) return c.json({ error: 'Local requests only', code: 'local_host_required' }, 403)
+    const requestHost = authority ? parseAllowedAuthority(authority) : undefined
+    if (!requestHost) {
+      return allowRemoteHosts
+        ? c.json({ error: 'Invalid host header', code: 'invalid_host' }, 403)
+        : c.json({ error: 'Local requests only', code: 'local_host_required' }, 403)
+    }
 
     const origin = c.req.header('origin')
     if (origin !== undefined) {
       try {
         const parsed = new URL(origin)
-        const originHost = isLocalAuthority(parsed.host)
-        if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password || !originHost || originHost.normalized !== localHost.normalized) {
+        const originHost = parseAllowedAuthority(parsed.host)
+        if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password || !originHost || originHost.normalized !== requestHost.normalized) {
           return c.json({ error: 'Cross-origin requests are not allowed', code: 'cross_origin' }, 403)
         }
       } catch {
         return c.json({ error: 'Cross-origin requests are not allowed', code: 'cross_origin' }, 403)
       }
     }
-    if (c.req.header('sec-fetch-site') === 'cross-site') {
+    const isApiRequest = c.req.path === '/api' || c.req.path.startsWith('/api/')
+    const isTopLevelDocumentNav = !isApiRequest && (c.req.method === 'GET' || c.req.method === 'HEAD') && c.req.header('sec-fetch-mode') === 'navigate'
+    if (c.req.header('sec-fetch-site') === 'cross-site' && !isTopLevelDocumentNav) {
       return c.json({ error: 'Cross-origin requests are not allowed', code: 'cross_origin' }, 403)
     }
     if (shuttingDown) return c.json({ error: 'Server is shutting down', code: 'server_shutdown' }, 503)

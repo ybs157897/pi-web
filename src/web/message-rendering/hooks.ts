@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useUiPreferences } from '../ui-preferences.tsx'
+import { copyText } from '../browser-compat.ts'
 
 const subscribeSystemTheme = (notify: () => void) => {
   const media = window.matchMedia('(prefers-color-scheme: dark)')
@@ -35,8 +36,7 @@ export function useCopyFeedback(write?: (text: string) => Promise<boolean>) {
       if (write !== undefined) {
         if (!await write(text)) throw new Error('Clipboard unavailable')
       } else {
-        if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
-        await navigator.clipboard.writeText(text)
+        await copyText(text)
       }
       setState('copied')
       timer.current = setTimeout(() => setState('idle'), 1600)

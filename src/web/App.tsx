@@ -19,6 +19,7 @@ import type {
 import type { PluginContextEntry, PluginUiPage, PluginUiSurfaceView } from '../shared/plugin-ui.ts'
 import { pluginContextBlock } from '../shared/plugin-ui.ts'
 import { ApiFailure, api } from './api.ts'
+import { copyText, randomId } from './browser-compat.ts'
 import Composer, { type BusySendMode, type DraftImage } from './Composer.tsx'
 import TodoPanel from './TodoPanel.tsx'
 import SubagentPanel from './SubagentPanel.tsx'
@@ -836,7 +837,7 @@ function AppShell({ settings, settingsError, onSettingsChange }: {
     // 批次在读取前就进入列表：composer 立即展示它，读取失败只标记自己的条目，
     // 不会丢掉整批。
     const batch: DraftImage[] = selected.map(item => ({
-      id: crypto.randomUUID(), file: item.file, preview: URL.createObjectURL(item.file),
+      id: randomId(), file: item.file, preview: URL.createObjectURL(item.file),
       mimeType: item.mimeType, data: '', status: 'reading',
     }))
     for (const item of batch) objectUrls.current.add(item.preview)
@@ -891,7 +892,7 @@ function AppShell({ settings, settingsError, onSettingsChange }: {
     let targetId = selectedId
     let target = detail?.conversation.id === selectedId ? detail : null
     // requestId 只有在目标会话存在后才知道（见下）；此后由乐观条目携带它。
-    const pendingId = `pending:${crypto.randomUUID()}`
+    const pendingId = `pending:${randomId()}`
     const firstPending: PendingSubmission = {
       id: pendingId,
       requestId: '',
@@ -919,7 +920,7 @@ function AppShell({ settings, settingsError, onSettingsChange }: {
       // 消息也不会被发送两次。内容有任何变化都会获得新 id。
       const fingerprint = submissionFingerprint(targetId, text, ready)
       const remembered = lastFailedSubmit.current
-      const requestId = remembered !== null && remembered.fingerprint === fingerprint ? remembered.requestId : crypto.randomUUID()
+      const requestId = remembered !== null && remembered.fingerprint === fingerprint ? remembered.requestId : randomId()
       lastFailedSubmit.current = { requestId, fingerprint }
       setPending(existing => existing.map(item => item.id === pendingId ? { ...item, requestId } : item))
       const imageAttachments = ready.filter(item => isImageType(item.mimeType))
@@ -985,7 +986,7 @@ function AppShell({ settings, settingsError, onSettingsChange }: {
       return
     }
     try {
-      await api.submit(selectedId, { text, requestId: crypto.randomUUID() })
+      await api.submit(selectedId, { text, requestId: randomId() })
       wasAtBottom.current = true
       setJumpToBottomVisible(false)
       requestAnimationFrame(() => {
@@ -1088,7 +1089,7 @@ function AppShell({ settings, settingsError, onSettingsChange }: {
     setQueuePausedMap(current => ({ ...current, [selectedId]: false }))
     if (last === undefined) return
     try {
-      await api.updateQueued(selectedId, last.id, { text: last.text, requestId: crypto.randomUUID(), whenBusy: last.mode })
+      await api.updateQueued(selectedId, last.id, { text: last.text, requestId: randomId(), whenBusy: last.mode })
     } catch (cause) {
       setQueuePausedMap(current => ({ ...current, [selectedId]: true }))
       announce(errorText(cause, t('无法恢复队列，请重试', 'Could not resume the queue. Try again.')))
@@ -1370,7 +1371,7 @@ function AppShell({ settings, settingsError, onSettingsChange }: {
   const retryEntry = useCallback(async (entryId: string): Promise<void> => {
     if (selectedId === null) return
     try {
-      const result = await api.retry(selectedId, { entryId, requestId: crypto.randomUUID() })
+      const result = await api.retry(selectedId, { entryId, requestId: randomId() })
       await openConversation(result.conversationId)
     } catch (cause) { announce(errorText(cause, t('重新运行失败', 'Could not retry this response'))) }
   }, [announce, openConversation, selectedId, t])
@@ -1387,7 +1388,7 @@ function AppShell({ settings, settingsError, onSettingsChange }: {
   /** 复制会话 id 到剪贴板并提示。 */
   const copySessionId = useCallback(async (item: ConversationSummary): Promise<void> => {
     try {
-      await navigator.clipboard.writeText(item.id)
+      await copyText(item.id)
       announce(t('Session ID 已复制', 'Session ID copied'), true)
     } catch (cause) { announce(errorText(cause, t('无法复制 Session ID', 'Could not copy the Session ID'))) }
   }, [announce, t])
@@ -1791,7 +1792,7 @@ function AppShell({ settings, settingsError, onSettingsChange }: {
   }, [openPaneTab, t])
   /** 打开内置浏览器标签（无则新建）。 */
   const openBrowserPane = useCallback((): void => {
-    openPaneTab({ id: `browser:${crypto.randomUUID()}`, type: 'browser', title: t('浏览器', 'Browser'), openedAt: Date.now(), url: '' })
+    openPaneTab({ id: `browser:${randomId()}`, type: 'browser', title: t('浏览器', 'Browser'), openedAt: Date.now(), url: '' })
   }, [openPaneTab, t])
   /** 打开模型调用轨迹标签（无则新建）。 */
   const openTrajectoryPane = useCallback((): void => {
@@ -1864,7 +1865,7 @@ function AppShell({ settings, settingsError, onSettingsChange }: {
         return next
       })
     }
-    void api.submit(conversationId, { text: prompt, requestId: crypto.randomUUID() })
+    void api.submit(conversationId, { text: prompt, requestId: randomId() })
       .catch(cause => { announce(errorText(cause, t('无法发送消息', 'Could not send the message'))) })
   }, [announce, sideQuotes, t])
 

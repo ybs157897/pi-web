@@ -2,6 +2,7 @@ import { useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as 
 import { ArrowRight } from 'lucide-react'
 import { IconCheckOutlineRegular, IconCopyOutlineRegular, IconPlanOutlineRegular, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import { markdownLabels, type Translate } from './render-labels.ts'
+import { copyText } from './browser-compat.ts'
 import css from './QuestionComposer.module.css'
 
 /**
@@ -48,7 +49,7 @@ export function PlanExcerptCard({ markdown, onOpen, t, ariaLabel, className, dat
   }
   /** 复制计划全文到剪贴板，成功后置 copied 为 true，1.5 秒后自动复位。 */
   const copyPlan = (): void => {
-    navigator.clipboard?.writeText(markdown).then(() => {
+    copyText(markdown).then(() => {
       setCopied(true)
       window.setTimeout(() => { setCopied(false) }, 1500)
     }, () => undefined)

@@ -6,6 +6,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ModelCatalog, ProviderConfigSummary, ProviderInput, ProviderModelInput, ProviderSummary } from '../shared/types.ts'
 import { api } from './api.ts'
+import { randomId } from './browser-compat.ts'
 import { draftReasoningLevels, pinReasoningLevels, type ReasoningEntry } from './reasoning-levels.ts'
 import {
   beginProviderCheck, canCheckSavedProviderRequest, clearProviderEditorFeedback, createProviderEditorCheckState,
@@ -244,7 +245,7 @@ function formatCapacity(value: number | undefined): string {
 function draftFromModel(model: ProviderModelInput): ModelDraft {
   const levels = draftReasoningLevels(model)
   return {
-    key: `${model.id}:${crypto.randomUUID()}`,
+    key: `${model.id}:${randomId()}`,
     id: model.id,
     name: model.name === model.id ? '' : model.name,
     contextWindow: '',
